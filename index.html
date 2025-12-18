@@ -1,0 +1,1809 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Travel Passport ✈️</title>
+  
+  <!-- 1. 載入 Tailwind CSS (樣式庫) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- 2. 載入 React 和 ReactDOM (核心框架) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.344.0",
+        "firebase/app": "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"
+      }
+    }
+  </script>
+
+  <!-- 3. 載入 Babel (將 JSX 轉譯為瀏覽器看得懂的 JS) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body { background-color: #F7F4EB; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+    /* 拖曳時的樣式 */
+    .dragging { opacity: 0.5; transform: scale(0.98); border: 2px dashed #7FA06F; border-radius: 1.5rem; }
+    /* 讓卡片預設顯示抓取手勢 */
+    .cursor-grab { cursor: grab; }
+    .cursor-grab:active { cursor: grabbing; }
+    
+    /* 郵票齒孔效果模擬 */
+    .stamp-edge {
+        background-image: radial-gradient(transparent 50%, white 50%);
+        background-size: 10px 10px;
+        background-position: -5px -5px;
+    }
+
+    /* 動畫 */
+    @keyframes fade-in {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fade-in 0.3s ease-out forwards;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <!-- 錯誤顯示區塊 (預設隱藏) -->
+  <div id="error-display" style="display:none; padding: 20px; background: #fee2e2; color: #b91c1c; border-bottom: 2px solid #ef4444; font-family: monospace;">
+    <h3 style="font-weight: bold; margin-bottom: 8px;">⚠️ 程式發生錯誤</h3>
+    <pre id="error-message" style="white-space: pre-wrap; word-break: break-all;"></pre>
+    <p style="margin-top: 10px; font-size: 0.9em; color: #7f1d1d;">如果是 "auth/unauthorized-domain"，請至 Firebase Console > Authentication > Settings 新增您的 GitHub 網域。</p>
+  </div>
+
+  <script>
+    // 全域錯誤攔截，避免畫面全白
+    window.onerror = function(msg, url, line, col, error) {
+      const display = document.getElementById('error-display');
+      const message = document.getElementById('error-message');
+      if (display && message) {
+        display.style.display = 'block';
+        message.textContent = `Error: ${msg}\nLine: ${line}:${col}\n${error?.stack || ''}`;
+      }
+      return false;
+    };
+  </script>
+
+  <!-- 4. 主程式邏輯 -->
+  <script type="text/babel" data-type="module">
+    import React, { useState, useEffect, useMemo, useRef } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { 
+      MapPin, Calendar, Clock, CreditCard, CheckSquare, 
+      Users, Plus, ChevronRight, Plane, Home, Key, Shield, 
+      Sun, CloudRain, MoreHorizontal, Camera, Coffee, Utensils,
+      ArrowLeft, LogOut, Trash2, X, Navigation, Edit3, Save,
+      GripVertical, ArrowUpDown, ChevronUp, ChevronDown, Tag, 
+      DollarSign, Globe, Palette, ShoppingBag, Briefcase, Flag, 
+      Map, AlertCircle, FileText, Download, Ticket, BedDouble, 
+      UtensilsCrossed, PlaneTakeoff, PlaneLanding, QrCode,
+      Wallet, Bus, Check, Coins, Link as LinkIcon, ExternalLink, 
+      Package, Smartphone, Shirt, Pill, Smile, LogIn, Cloud, Wand2, RefreshCw, Settings, Filter
+    } from 'lucide-react';
+
+    import { initializeApp } from 'firebase/app';
+    import { 
+      getAuth, 
+      signInAnonymously, 
+      onAuthStateChanged,
+      signInWithCustomToken,
+      signInWithPopup,
+      GoogleAuthProvider,
+      signOut
+    } from 'firebase/auth';
+    import { 
+      getFirestore, 
+      collection, 
+      addDoc, 
+      query, 
+      onSnapshot, 
+      serverTimestamp, 
+      where, 
+      deleteDoc, 
+      doc, 
+      updateDoc, 
+      Timestamp, 
+      writeBatch 
+    } from 'firebase/firestore';
+
+    // ------------------------------------------------------------------
+    // Firebase 初始化 (加強版)
+    // ------------------------------------------------------------------
+    
+    let app, auth, db, appId;
+
+    try {
+        let firebaseConfig;
+
+        if (typeof __firebase_config !== 'undefined') {
+          // Canvas 環境
+          firebaseConfig = JSON.parse(__firebase_config);
+          appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        } else {
+          // GitHub / Public 環境
+          // 請確認這裡的資料與 Firebase Console 完全一致
+          firebaseConfig = {
+            apiKey: "AIzaSyA2V8q-kQ2KblDJSXLiCdUUA23ibLnVCxQ",
+            authDomain: "travel-passport-vol2.firebaseapp.com",
+            projectId: "travel-passport-vol2",
+            storageBucket: "travel-passport-vol2.firebasestorage.app",
+            messagingSenderId: "657965201734",
+            appId: "1:657965201734:web:525259e9e48d9237c60d47",
+            measurementId: "G-02F5FWB99X"
+          };
+          appId = "my-travel-passport-v1"; 
+        }
+
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+        
+    } catch (e) {
+        console.error("Firebase Init Error:", e);
+        document.getElementById('error-display').style.display = 'block';
+        document.getElementById('error-message').textContent = "Firebase 初始化失敗: " + e.message + "\n請檢查 API 設定格式是否正確。";
+    }
+
+    // --- Constants ---
+    const COUNTRIES = [
+      { code: 'JP', name: '日本 Japan', emoji: '🇯🇵', currency: 'JPY', stampColor: '#C13C3C' },
+      { code: 'TW', name: '台灣 Taiwan', emoji: '🇹🇼', currency: 'TWD', stampColor: '#4A6FA5' },
+      { code: 'KR', name: '韓國 Korea', emoji: '🇰🇷', currency: 'KRW', stampColor: '#3C4EC1' },
+      { code: 'TH', name: '泰國 Thailand', emoji: '🇹🇭', currency: 'THB', stampColor: '#C18A3C' },
+      { code: 'US', name: '美國 USA', emoji: '🇺🇸', currency: 'USD', stampColor: '#3C6FC1' },
+      { code: 'EU', name: '歐洲 Europe', emoji: '🇪🇺', currency: 'EUR', stampColor: '#3C8AC1' },
+      { code: 'OTHER', name: '其他 Other', emoji: '✈️', currency: 'USD', stampColor: '#7FA06F' },
+    ];
+
+    const TRIP_TYPES = [
+      { id: 'free', label: '自由行', icon: Map, color: '#7FA06F' },
+      { id: 'group', label: '跟團', icon: Flag, color: '#E29578' },
+      { id: 'business', label: '員工旅遊', icon: Briefcase, color: '#5D737E' },
+    ];
+
+    const EXPENSE_CATEGORIES = [
+      { id: 'food', label: '餐飲', icon: Utensils, color: '#E29578' },
+      { id: 'transport', label: '交通', icon: Bus, color: '#8DA399' },
+      { id: 'stay', label: '住宿', icon: BedDouble, color: '#5D737E' },
+      { id: 'shop', label: '購物', icon: ShoppingBag, color: '#D4A373' },
+      { id: 'activity', label: '活動', icon: Ticket, color: '#F2CC8F' },
+      { id: 'public', label: '公費', icon: Users, color: '#9C92AC' },
+      { id: 'other', label: '其他', icon: MoreHorizontal, color: '#A8A29E' },
+    ];
+
+    const PACKING_CATEGORIES = [
+      { id: 'essential', label: '證件錢包', icon: Wallet, color: '#E29578' },
+      { id: 'clothing', label: '衣物鞋帽', icon: Shirt, color: '#8DA399' },
+      { id: 'toiletries', label: '盥洗保養', icon: Sun, color: '#5D737E' },
+      { id: 'electronic', label: '電子產品', icon: Smartphone, color: '#9C92AC' },
+      { id: 'medicine', label: '藥品雜物', icon: Pill, color: '#D4A373' },
+    ];
+
+    const DEFAULT_PACKING_LIST = [
+      { category: 'essential', name: '護照' },
+      { category: 'essential', name: '外幣/信用卡' },
+      { category: 'essential', name: '網卡/Wi-Fi機' },
+      { category: 'essential', name: '機票/訂房憑證' },
+      { category: 'clothing', name: '換洗衣物' },
+      { category: 'clothing', name: '睡衣/貼身衣物' },
+      { category: 'clothing', name: '好走的鞋' },
+      { category: 'toiletries', name: '牙刷牙膏' },
+      { category: 'toiletries', name: '洗髮/沐浴乳' },
+      { category: 'toiletries', name: '保養品/化妝品' },
+      { category: 'electronic', name: '手機充電器' },
+      { category: 'electronic', name: '行動電源' },
+      { category: 'electronic', name: '萬用轉接頭' },
+      { category: 'medicine', name: '常備藥品 (止痛/腸胃)' },
+      { category: 'medicine', name: '面紙/濕紙巾' },
+      { category: 'medicine', name: '雨具' },
+    ];
+
+    const EXCHANGE_RATES = {
+      'JPY': 0.22, 'KRW': 0.024, 'USD': 31.5, 'EUR': 34.5, 'THB': 0.9, 'TWD': 1
+    };
+
+    // --- Helper Functions ---
+    const getDaysUntil = (dateStr) => {
+      const target = new Date(dateStr);
+      const today = new Date();
+      today.setHours(0,0,0,0);
+      const diffTime = target.getTime() - today.getTime();
+      return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    };
+
+    const getTripStatus = (start, end) => {
+      const daysUntilStart = getDaysUntil(start);
+      const daysUntilEnd = getDaysUntil(end);
+      if (daysUntilStart > 0) return 'upcoming';
+      if (daysUntilEnd < 0) return 'past';
+      return 'ongoing';
+    };
+
+    const getTripDates = (start, end) => {
+      const dates = [];
+      const curr = new Date(start);
+      const last = new Date(end);
+      if (isNaN(curr.getTime()) || isNaN(last.getTime())) return [{ label: 'Day 1', dateStr: start, displayDate: 'Start' }];
+      let dayCount = 1;
+      while (curr <= last) {
+        dates.push({ label: `Day ${dayCount}`, dateStr: curr.toISOString().split('T')[0], displayDate: `${curr.getMonth() + 1}/${curr.getDate()}` });
+        curr.setDate(curr.getDate() + 1);
+        dayCount++;
+        if(dayCount > 30) break;
+      }
+      return dates;
+    };
+
+    // --- Components ---
+    const Card = ({ children, className = '', onClick, style, ...props }) => (
+      <div onClick={onClick} style={style} className={`bg-white rounded-3xl border-2 border-stone-200 p-4 relative shadow-[4px_4px_0px_0px_rgba(200,200,180,1)] active:shadow-[2px_2px_0px_0px_rgba(200,200,180,1)] active:translate-x-[2px] active:translate-y-[2px] transition-all duration-200 ${className}`} {...props}>
+        {children}
+      </div>
+    );
+
+    const IconButton = ({ icon: Icon, active, onClick, label }) => (
+      <button onClick={onClick} className={`flex flex-col items-center justify-center w-full py-2 transition-all duration-300 ${active ? 'text-[#7FA06F] -translate-y-2' : 'text-stone-400 hover:text-stone-600'}`}>
+        <div className={`p-2 rounded-2xl transition-all ${active ? 'bg-[#EAF2E3] shadow-sm' : ''}`}><Icon size={24} strokeWidth={active ? 2.5 : 2} /></div>
+        <span className="text-[10px] font-bold mt-1 tracking-wide">{label}</span>
+      </button>
+    );
+
+    const SectionTitle = ({ children, color = "#E29578" }) => (
+      <h2 className="text-xl font-bold text-stone-700 mb-4 flex items-center gap-2"><span className="w-2 h-6 rounded-full inline-block" style={{ backgroundColor: color }}></span>{children}</h2>
+    );
+
+    const Postmark = ({ countryCode, date, color }) => (
+      <div className="absolute right-4 top-16 w-24 h-24 border-4 border-dashed rounded-full flex flex-col items-center justify-center opacity-90 pointer-events-none transform rotate-12" style={{ borderColor: color, color: color }}>
+        <div className="text-[10px] font-black uppercase tracking-widest">{countryCode || 'VISA'}</div>
+        <div className="text-2xl font-black">{date.split('-')[1] || 'OCT'}.{date.split('-')[2] || '24'}</div>
+        <div className="text-[8px] font-bold uppercase tracking-widest mt-1">IMMIGRATION</div>
+        <div className="absolute -left-4 top-1/2 w-32 h-[1px] bg-current opacity-50"></div>
+        <div className="absolute -left-4 top-[40%] w-32 h-[1px] bg-current opacity-50"></div>
+        <div className="absolute -left-4 top-[60%] w-32 h-[1px] bg-current opacity-50"></div>
+      </div>
+    );
+
+    const ConfirmModal = ({ isOpen, title, message, onConfirm, onCancel }) => {
+      if (!isOpen) return null;
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl transform scale-100 transition-all">
+            <div className="flex items-center gap-3 text-red-500 mb-4"><div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center"><AlertCircle size={24} /></div><h3 className="text-xl font-bold text-stone-800">{title}</h3></div>
+            <p className="text-stone-600 mb-6 leading-relaxed">{message}</p>
+            <div className="flex gap-3"><button onClick={onCancel} className="flex-1 py-3 font-bold text-stone-500 bg-stone-100 hover:bg-stone-200 rounded-xl transition-colors">取消</button><button onClick={onConfirm} className="flex-1 py-3 font-bold text-white bg-red-500 hover:bg-red-600 rounded-xl shadow-lg active:scale-95 transition-transform">確認刪除</button></div>
+          </div>
+        </div>
+      );
+    };
+
+    const ImportModal = ({ isOpen, onClose, onImport }) => {
+      const [text, setText] = useState('');
+      if (!isOpen) return null;
+      const handleExample = () => setText(`09:00 成田機場降落\n11:30 飯店 Check-in 放行李\n12:30 敘敘苑燒肉午餐\n14:30 淺草寺雷門參拜\n16:00 晴空塔購物 & 伴手禮\n19:00 居酒屋晚餐`);
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl relative">
+            <button onClick={onClose} className="absolute top-4 right-4 text-stone-400 hover:text-stone-600"><X size={20} /></button>
+            <div className="flex items-center gap-2 mb-4 text-stone-700"><FileText className="text-[#7FA06F]" /><h3 className="text-xl font-bold">從文字匯入行程</h3></div>
+            <div className="flex items-center justify-between mb-2">
+                <p className="text-xs text-stone-500 bg-stone-100 p-2 rounded-xl border border-stone-200 inline-block">範例：<span className="font-mono text-[10px]">10:00 淺草寺</span></p>
+                <button onClick={handleExample} className="flex items-center gap-1 text-xs bg-[#EAF2E3] text-[#7FA06F] px-3 py-2 rounded-xl font-bold hover:bg-[#D4E2CA] transition-colors"><Wand2 size={12} /> 帶入範例</button>
+            </div>
+            <textarea className="w-full h-40 bg-stone-50 border border-stone-200 rounded-xl p-4 text-sm focus:outline-none focus:ring-2 ring-[#7FA06F] mb-4 font-mono leading-relaxed" placeholder="在此貼上行程文字..." value={text} onChange={(e) => setText(e.target.value)} />
+            <button onClick={() => { onImport(text); onClose(); setText(''); }} disabled={!text.trim()} className="w-full py-3 bg-[#7FA06F] text-white font-bold rounded-xl shadow-lg active:scale-95 transition-transform disabled:opacity-50 disabled:active:scale-100">開始智慧解析</button>
+          </div>
+        </div>
+      );
+    };
+
+    // --- Modals (Defined BEFORE Views to avoid reference errors) ---
+    const BookingFormModal = ({ tripId, isOpen, onClose, onSave, initialData }) => {
+      const [type, setType] = useState('flight');
+      const [date, setDate] = useState('Day 1');
+      const [title, setTitle] = useState('');
+      
+      // Fields
+      const [time, setTime] = useState('');
+      const [location, setLocation] = useState('');
+      const [referenceNo, setReferenceNo] = useState('');
+      
+      // Flight Specific
+      const [flightNo, setFlightNo] = useState('');
+      const [fromCode, setFromCode] = useState('');
+      const [toCode, setToCode] = useState('');
+      const [gate, setGate] = useState('');
+      const [seat, setSeat] = useState('');
+      const [terminal, setTerminal] = useState('');
+
+      useEffect(() => {
+        if (initialData) {
+          setType(initialData.type); setDate(initialData.date); setTitle(initialData.title); setTime(initialData.time || ''); setLocation(initialData.location || ''); setReferenceNo(initialData.referenceNo || ''); setFlightNo(initialData.flightNo || ''); setFromCode(initialData.fromCode || ''); setToCode(initialData.toCode || ''); setGate(initialData.gate || ''); setSeat(initialData.seat || ''); setTerminal(initialData.terminal || '');
+        } else {
+          setType('flight'); setDate('Day 1'); setTitle(''); setTime(''); setLocation(''); setReferenceNo(''); setFlightNo(''); setFromCode(''); setToCode(''); setGate(''); setSeat(''); setTerminal('');
+        }
+      }, [initialData, isOpen]);
+
+      if(!isOpen) return null;
+      const handleSubmit = (e) => { e.preventDefault(); onSave({ tripId, type, date, title, time, location, referenceNo, flightNo, fromCode, toCode, gate, seat, terminal, createdAt: serverTimestamp() }); onClose(); };
+
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white w-full max-w-md rounded-[32px] p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto">
+            <button onClick={onClose} className="absolute top-4 right-4 bg-black/10 p-1 rounded-full text-stone-500 hover:text-stone-700"><X size={20} /></button>
+            <h3 className="text-xl font-bold text-stone-800 mb-6">{initialData ? '編輯預訂' : '新增預訂'}</h3>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="grid grid-cols-3 gap-2 p-1 bg-stone-100 rounded-xl">
+                 <button type="button" onClick={() => setType('flight')} className={`py-2 rounded-lg text-xs font-bold flex flex-col items-center gap-1 transition-all ${type === 'flight' ? 'bg-white text-stone-800 shadow-sm' : 'text-stone-400'}`}><Plane size={16}/> 機票</button>
+                 <button type="button" onClick={() => setType('stay')} className={`py-2 rounded-lg text-xs font-bold flex flex-col items-center gap-1 transition-all ${type === 'stay' ? 'bg-white text-stone-800 shadow-sm' : 'text-stone-400'}`}><BedDouble size={16}/> 住宿</button>
+                 <button type="button" onClick={() => setType('food')} className={`py-2 rounded-lg text-xs font-bold flex flex-col items-center gap-1 transition-all ${type === 'food' ? 'bg-white text-stone-800 shadow-sm' : 'text-stone-400'}`}><UtensilsCrossed size={16}/> 餐廳</button>
+              </div>
+              <div className="grid grid-cols-2 gap-3"><select value={date} onChange={e => setDate(e.target.value)} className="bg-stone-100 rounded-xl px-4 py-3 text-sm font-bold text-stone-700 outline-none"><option>Day 1</option><option>Day 2</option><option>Day 3</option><option>Day 4</option><option>Day 5</option></select><input type="time" value={time} onChange={e => setTime(e.target.value)} className="bg-stone-100 rounded-xl px-4 py-3 text-sm font-bold text-stone-700 outline-none" /></div>
+              <input type="text" placeholder="名稱" value={title} onChange={e => setTitle(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 font-bold text-stone-800 outline-none focus:ring-2 ring-[#7FA06F]" required />
+              {type === 'flight' && (<div className="space-y-3 p-4 border border-stone-200 rounded-2xl bg-stone-50/50"><div className="flex gap-2"><input type="text" placeholder="班次" value={flightNo} onChange={e => setFlightNo(e.target.value)} className="flex-1 min-w-0 bg-white border border-stone-200 rounded-xl px-3 py-2 text-sm" /><input type="text" placeholder="代號" value={referenceNo} onChange={e => setReferenceNo(e.target.value)} className="flex-1 min-w-0 bg-white border border-stone-200 rounded-xl px-3 py-2 text-sm" /></div><div className="flex gap-2 items-center"><input type="text" placeholder="TPE" value={fromCode} onChange={e => setFromCode(e.target.value)} className="flex-1 min-w-0 bg-white border border-stone-200 rounded-xl px-3 py-2 text-center font-black uppercase text-lg" maxLength={3} /><Plane size={16} className="text-stone-400 flex-shrink-0" /><input type="text" placeholder="KIX" value={toCode} onChange={e => setToCode(e.target.value)} className="flex-1 min-w-0 bg-white border border-stone-200 rounded-xl px-3 py-2 text-center font-black uppercase text-lg" maxLength={3} /></div></div>)}
+              {type !== 'flight' && (<div className="space-y-3"><input type="text" placeholder="地址" value={location} onChange={e => setLocation(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 text-sm outline-none" /></div>)}
+              <button type="submit" className="w-full py-3 bg-[#7FA06F] text-white font-bold rounded-xl shadow-lg active:scale-95 transition-transform mt-4">{initialData ? '儲存變更' : '新增預訂'}</button>
+            </form>
+          </div>
+        </div>
+      );
+    };
+
+    const ShoppingFormModal = ({ tripId, currency, isOpen, onClose, onSave, initialData }) => {
+      const [name, setName] = useState('');
+      const [quantity, setQuantity] = useState('1'); 
+      const [price, setPrice] = useState('');
+      const [notes, setNotes] = useState('');
+      const [url, setUrl] = useState('');
+      
+      const safeCurrency = currency || 'TWD';
+      const rate = EXCHANGE_RATES[safeCurrency] || 1;
+      
+      const safeNum = (n) => { const v = parseFloat(n); return isNaN(v) ? 0 : v; };
+      
+      const estimatedTWD = useMemo(() => { 
+          if (!price || safeCurrency === 'TWD') return null; 
+          return Math.round(safeNum(price) * rate); 
+      }, [price, safeCurrency, rate]);
+
+      useEffect(() => {
+        if (initialData) { 
+            setName(initialData.name); 
+            setQuantity(String(initialData.quantity || 1)); 
+            setPrice(initialData.price?.toString() || ''); 
+            setNotes(initialData.notes || ''); 
+            setUrl(initialData.url || ''); 
+        } else { 
+            setName(''); 
+            setQuantity('1'); 
+            setPrice(''); 
+            setNotes(''); 
+            setUrl(''); 
+        }
+      }, [initialData, isOpen]);
+
+      if (!isOpen) return null;
+      const handleSubmit = (e) => { 
+          e.preventDefault(); 
+          const finalQty = Math.max(1, safeNum(quantity));
+          onSave({ 
+              tripId, 
+              name, 
+              quantity: finalQty, 
+              price: safeNum(price), 
+              notes, 
+              url, 
+              isBought: initialData ? initialData.isBought : false, 
+              createdAt: serverTimestamp() 
+          }); 
+          onClose(); 
+      };
+
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white w-full max-w-md rounded-[32px] p-6 shadow-2xl relative">
+            <button onClick={onClose} className="absolute top-4 right-4 bg-black/10 p-1 rounded-full text-stone-500 hover:text-stone-700"><X size={20}/></button>
+            <h3 className="text-xl font-bold text-stone-800 mb-6">{initialData ? '編輯商品' : '新增待買商品'}</h3>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <input type="text" placeholder="商品名稱" value={name} onChange={e => setName(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 font-bold text-stone-800 outline-none focus:ring-2 ring-[#D4A373]" required autoFocus />
+              <div className="flex gap-4"><div className="flex-1"><label className="text-xs font-bold text-stone-500 uppercase ml-1 mb-1 block">數量</label><div className="flex items-center bg-stone-100 rounded-xl px-2"><button type="button" onClick={() => setQuantity(String(Math.max(1, safeNum(quantity) - 1)))} className="p-2 text-stone-400 hover:text-stone-600"><ChevronDown size={16}/></button><input type="number" value={quantity} onChange={e => setQuantity(e.target.value)} className="w-full bg-transparent py-3 text-center font-bold text-stone-800 outline-none" /><button type="button" onClick={() => setQuantity(String(safeNum(quantity) + 1))} className="p-2 text-stone-400 hover:text-stone-600"><ChevronUp size={16}/></button></div></div><div className="flex-[1.5]"><label className="text-xs font-bold text-stone-500 uppercase ml-1 mb-1 block">單價 ({safeCurrency})</label><div className="relative"><input type="number" placeholder="0" value={price} onChange={e => setPrice(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 font-bold text-stone-800 outline-none focus:ring-2 ring-[#D4A373]" />{estimatedTWD !== null && (<div className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-stone-400 font-bold bg-stone-100/80 px-2 py-1 rounded pointer-events-none">≈ TWD {estimatedTWD.toLocaleString()}</div>)}</div></div></div>
+              <input type="url" placeholder="網址 (選填)" value={url} onChange={e => setUrl(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 ring-[#D4A373]" />
+              <input type="text" placeholder="備註" value={notes} onChange={e => setNotes(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 ring-[#D4A373]" />
+              <button type="submit" className="w-full py-3 bg-[#D4A373] text-white font-bold rounded-xl shadow-lg active:scale-95 transition-transform mt-4">{initialData ? '儲存變更' : '加入清單'}</button>
+            </form>
+          </div>
+        </div>
+      );
+    };
+
+    const PlanningFormModal = ({ tripId, isOpen, onClose, onSave }) => {
+      const [name, setName] = useState('');
+      const [category, setCategory] = useState('essential');
+      if (!isOpen) return null;
+      const handleSubmit = (e) => { e.preventDefault(); if (!name.trim()) return; onSave({ tripId, name, category, isChecked: false, createdAt: serverTimestamp() }); setName(''); };
+      
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white w-full max-w-md rounded-[32px] p-6 shadow-2xl relative">
+             <button onClick={onClose} className="absolute top-4 right-4 bg-black/10 p-1 rounded-full text-stone-500 hover:text-stone-700"><X size={20}/></button>
+             <h3 className="text-xl font-bold text-stone-800 mb-6">新增準備物品</h3>
+             <form onSubmit={handleSubmit} className="space-y-4">
+               <div>
+                  <label className="text-xs font-bold text-stone-500 uppercase ml-1 mb-1 block">物品類別</label>
+                  <div className="flex flex-wrap gap-2">
+                     {PACKING_CATEGORIES.map(cat => {
+                        const Icon = cat.icon;
+                        return (
+                           <button key={cat.id} type="button" onClick={() => setCategory(cat.id)} className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 transition-all border ${category === cat.id ? 'text-white border-transparent shadow-md' : 'bg-stone-50 text-stone-400 border-stone-100 hover:bg-stone-100'}`} style={{ backgroundColor: category === cat.id ? cat.color : undefined }}>
+                              <Icon size={14} />{cat.label}
+                           </button>
+                        );
+                     })}
+                  </div>
+               </div>
+               <div>
+                  <label className="text-xs font-bold text-stone-500 uppercase ml-1 mb-1 block">物品名稱</label>
+                  <div className="flex gap-2">
+                     <input type="text" placeholder="例如：太陽眼鏡..." value={name} onChange={e => setName(e.target.value)} className="flex-1 bg-stone-100 rounded-xl px-4 py-3 font-bold text-stone-800 outline-none focus:ring-2 ring-[#7FA06F]" required autoFocus />
+                     <button type="submit" className="bg-[#7FA06F] text-white px-4 rounded-xl font-bold shadow-md active:scale-95 transition-transform"><Plus size={24} /></button>
+                  </div>
+               </div>
+             </form>
+          </div>
+        </div>
+      );
+    };
+
+    // 原有的 FlightCard (保持不變，用於機票)
+    const FlightCard = ({ booking, onDelete, onEdit }) => (
+      <div className="bg-white rounded-3xl overflow-hidden shadow-[4px_4px_0px_0px_rgba(200,200,180,1)] border-2 border-stone-200 mb-4 relative group">
+        <div className="absolute top-2 right-2 z-20 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity"><button onClick={onEdit} className="bg-white/50 p-1.5 rounded-full text-stone-400 hover:text-[#2A9D8F]"><Edit3 size={14}/></button><button onClick={onDelete} className="bg-white/50 p-1.5 rounded-full text-stone-400 hover:text-red-500"><Trash2 size={14}/></button></div>
+        {/* 修改這裡：背景顏色改為藍綠色 #2A9D8F */}
+        <div className="bg-[#2A9D8F] p-4 text-white flex justify-between items-center relative overflow-hidden"><div className="relative z-10 flex gap-2 items-center"><PlaneTakeoff size={18} /><span className="font-bold tracking-widest text-sm uppercase">Boarding Pass</span></div><div className="absolute -right-4 -top-10 text-white opacity-10"><Plane size={100} /></div></div>
+        <div className="p-5">
+            <div className="flex justify-between items-center mb-6">
+                <div className="text-center w-16">
+                    <div className="text-xs font-bold text-[#2A9D8F] mb-1">{booking.flightNo}</div>
+                    <div className="text-3xl font-black text-stone-800">{booking.fromCode || 'DEP'}</div>
+                </div>
+                <div className="flex-1 px-4 flex flex-col items-center relative">
+                    <div className="w-full border-t-2 border-dashed border-stone-300 absolute top-1/2"></div>
+                    <div className="bg-white px-2 z-10 relative"><Plane size={16} className="text-stone-300 rotate-90"/></div>
+                    <div className="text-[10px] font-bold text-[#2A9D8F] mt-1 bg-[#E0F2F1] px-2 py-0.5 rounded-full">{booking.time}</div>
+                </div>
+                <div className="text-center w-16">
+                    {/* 加入隱藏的佔位符，確保左右高度一致，讓機場代碼對齊 */}
+                    <div className="text-xs font-bold text-transparent mb-1 select-none">_</div>
+                    <div className="text-3xl font-black text-stone-800">{booking.toCode || 'ARR'}</div>
+                </div>
+            </div>
+        </div>
+        <div className="bg-stone-50 p-3 flex justify-between items-center border-t border-dashed border-stone-300 relative"><div className="flex flex-col"><span className="text-[10px] text-stone-400 font-bold uppercase">Airline</span><span className="text-xs font-bold text-stone-700 truncate max-w-[120px]">{booking.title}</span></div><div className="opacity-50"><QrCode size={24} /></div></div>
+      </div>
+    );
+
+    // 新增：GeneralBookingCard (用於住宿和餐廳)
+    const GeneralBookingCard = ({ booking, onDelete, onEdit }) => {
+      const isStay = booking.type === 'stay';
+      const Icon = isStay ? BedDouble : UtensilsCrossed;
+      const themeColor = isStay ? '#5D737E' : '#E29578'; // 住宿藍灰，餐廳橘紅
+      const label = isStay ? 'HOTEL' : 'DINING';
+
+      return (
+        <div className="bg-white rounded-3xl overflow-hidden shadow-md border border-stone-200 mb-4 relative group">
+           {/* Actions */}
+           <div className="absolute top-3 right-3 z-20 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+              <button onClick={onEdit} className="bg-white/90 p-1.5 rounded-full text-stone-400 hover:text-[#7FA06F] shadow-sm border border-stone-100"><Edit3 size={14}/></button>
+              <button onClick={onDelete} className="bg-white/90 p-1.5 rounded-full text-stone-400 hover:text-red-500 shadow-sm border border-stone-100"><Trash2 size={14}/></button>
+           </div>
+
+           <div className="flex">
+              {/* Left Stripe */}
+              <div className="w-14 flex flex-col items-center justify-center text-white py-4 gap-3 flex-shrink-0" style={{ backgroundColor: themeColor }}>
+                 <Icon size={20} />
+                 <div className="text-[10px] font-bold uppercase tracking-widest rotate-180 opacity-80" style={{ writingMode: 'vertical-rl' }}>{label}</div>
+              </div>
+
+              {/* Content */}
+              <div className="flex-1 p-4 min-w-0">
+                 <div className="flex justify-between items-start mb-2">
+                    <span className="bg-stone-100 text-stone-600 text-xs font-bold px-2.5 py-1 rounded-full">{booking.time}</span>
+                    {booking.referenceNo && <span className="text-[10px] font-mono text-stone-400 bg-stone-50 px-1.5 py-0.5 rounded border border-stone-100">#{booking.referenceNo}</span>}
+                 </div>
+                 
+                 <h3 className="text-lg font-bold text-stone-800 mb-2 leading-tight truncate">{booking.title}</h3>
+                 
+                 <div className="flex items-center gap-1.5 text-xs text-stone-500">
+                    <MapPin size={14} className="flex-shrink-0 text-stone-400" />
+                    <span className="truncate">{booking.location || '尚未設定地點'}</span>
+                 </div>
+              </div>
+           </div>
+        </div>
+      );
+    };
+
+    const ItemDetailModal = ({ item, tripCurrency, tripStartDate, userId, onClose, onSave, onDelete }) => {
+       const [editTitle, setEditTitle] = useState(item.title);
+       const [editTime, setEditTime] = useState(item.time);
+       const [editLocation, setEditLocation] = useState(item.location);
+       const [editDesc, setEditDesc] = useState(item.description || '');
+       const [editTag, setEditTag] = useState(item.tag || '');
+       const [editType, setEditType] = useState(item.type || 'spot');
+
+       const [expAmount, setExpAmount] = useState('');
+       const [expNote, setExpNote] = useState('');
+       const [expCategory, setExpCategory] = useState('food');
+       const [expenses, setExpenses] = useState([]);
+       
+       const rate = EXCHANGE_RATES[tripCurrency] || 1;
+       const estimatedTWD = useMemo(() => {
+            if (!expAmount || tripCurrency === 'TWD') return null;
+            return Math.round(Number(expAmount) * rate);
+       }, [expAmount, tripCurrency, rate]);
+
+       useEffect(() => {
+          if(!userId || item.id === 'new') return;
+          const q = query(collection(db, 'artifacts', appId, 'users', userId, 'expenses'), where('scheduleItemId', '==', item.id));
+          return onSnapshot(q, s => setExpenses(s.docs.map(d => ({id:d.id, ...d.data()}))), console.error);
+       }, [item.id, userId]);
+
+       const handleAddExpense = async () => {
+          if(!expAmount || !userId) return;
+          const dayOffset = parseInt((item.day || 'Day 1').replace('Day ', '')) - 1;
+          const targetDate = new Date(tripStartDate); targetDate.setDate(targetDate.getDate() + (isNaN(dayOffset) ? 0 : dayOffset));
+          await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'expenses'), { amount: Number(expAmount), note: expNote || item.title, category: expCategory, currency: tripCurrency, tripId: item.tripId, scheduleItemId: item.id, createdAt: Timestamp.fromDate(targetDate) });
+          setExpAmount(''); setExpNote(''); setExpCategory('food');
+       };
+
+       const handleDeleteExpense = async (id) => {
+          if(!userId) return;
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'expenses', id));
+       }
+
+       const quickTags = [
+            { label: '景點', type: 'spot' }, { label: '購物', type: 'spot' },
+            { label: '早餐', type: 'food' }, { label: '午餐', type: 'food' }, { label: '晚餐', type: 'food' }, { label: '點心', type: 'food' },
+            { label: '住宿', type: 'stay' }, { label: '交通', type: 'transport' },
+       ];
+
+       const getTypeColor = (type) => {
+            switch(type) { case 'food': return '#E29578'; case 'transport': return '#8DA399'; case 'stay': return '#5D737E'; default: return '#D4A373'; }
+       };
+       
+       return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+             <div className="bg-white w-full max-w-md rounded-[32px] overflow-hidden shadow-2xl relative flex flex-col max-h-[90vh]">
+                <div className="h-24 relative transition-colors duration-500 ease-in-out" style={{ backgroundColor: getTypeColor(editType) }}>
+                    <button onClick={onClose} className="absolute top-4 right-4 bg-black/20 text-white p-2 rounded-full"><X size={20}/></button>
+                    <div className="absolute -bottom-8 left-6 w-16 h-16 bg-white rounded-2xl flex items-center justify-center shadow-lg text-3xl z-10">
+                        {editType === 'food' ? '🍜' : editType === 'transport' ? '🚌' : editType === 'stay' ? '🏨' : '📍'}
+                    </div>
+                </div>
+                <div className="pt-10 px-6 pb-6 overflow-y-auto">
+                   <div className="mb-4">
+                        <input value={editTitle} onChange={e => setEditTitle(e.target.value)} className="w-full text-2xl font-black text-stone-800 border-b-2 border-[#7FA06F] focus:outline-none bg-transparent" placeholder="行程標題" />
+                   </div>
+                   
+                   <div className="flex items-start gap-3 mb-6"><Clock className="text-stone-400" size={20} /><input type="time" value={editTime} onChange={e => setEditTime(e.target.value)} className="w-full text-stone-700 font-medium border-b border-stone-300 focus:border-[#7FA06F] outline-none" /></div>
+                   <div className="flex items-start gap-3 mb-6"><MapPin className="text-stone-400" size={20} /><input value={editLocation} onChange={e => setEditLocation(e.target.value)} className="w-full text-stone-700 font-medium border-b border-stone-300 focus:border-[#7FA06F] outline-none" placeholder="地點" /></div>
+                   
+                   <div className="mb-6">
+                      <p className="text-xs font-bold text-stone-400 uppercase flex items-center gap-1 mb-2"><Tag size={12} /> 標籤</p>
+                      <div className="flex flex-wrap gap-2">
+                        {quickTags.map((tag) => (
+                          <button key={tag.label} onClick={() => { setEditTag(tag.label); setEditType(tag.type); }} className={`px-3 py-1.5 rounded-full text-sm font-bold transition-all border ${editTag === tag.label ? 'bg-stone-800 text-white border-stone-800 shadow-md' : 'bg-white text-stone-500 border-stone-200'}`}>{tag.label}</button>
+                        ))}
+                      </div>
+                   </div>
+
+                   <div className="bg-[#F7F4EB] rounded-2xl p-4 relative group mb-6">
+                      <p className="text-xs font-bold text-stone-400 uppercase mb-2">筆記</p>
+                      <textarea value={editDesc} onChange={(e) => setEditDesc(e.target.value)} className="w-full bg-transparent border-b border-stone-300 focus:border-[#7FA06F] outline-none text-stone-700 leading-relaxed min-h-[60px] resize-none" placeholder="寫點什麼..." />
+                   </div>
+
+                   {item.id !== 'new' && (
+                     <div className="bg-stone-50 rounded-2xl p-4 border border-stone-100 mb-6">
+                        <p className="text-xs font-bold text-stone-400 uppercase mb-3 flex items-center gap-1"><DollarSign size={12}/> 本日消費 ({tripCurrency})</p>
+                        {expenses.map(e => {
+                           const cat = EXPENSE_CATEGORIES.find(c => c.id === e.category) || EXPENSE_CATEGORIES[6];
+                           const Icon = cat.icon;
+                           return (
+                             <div key={e.id} className="flex justify-between items-center text-sm p-2 bg-white rounded-xl mb-2 shadow-sm border border-stone-100">
+                               <div className="flex items-center gap-2">
+                                  <div className="w-6 h-6 rounded-full flex items-center justify-center text-white flex-shrink-0" style={{ backgroundColor: cat.color }}><Icon size={12} /></div>
+                                  <span className="text-stone-600 font-medium">{e.note}</span>
+                               </div>
+                               <div className="flex items-center gap-3">
+                                   <div className="flex flex-col items-end">
+                                       <span className="font-bold text-stone-800">${e.amount}</span>
+                                       {tripCurrency !== 'TWD' && (<span className="text-[10px] text-stone-400">≈ TWD ${Math.round(e.amount * rate).toLocaleString()}</span>)}
+                                   </div>
+                                   <button onClick={() => handleDeleteExpense(e.id)} className="text-stone-300 hover:text-red-400"><Trash2 size={14}/></button>
+                               </div>
+                             </div>
+                           );
+                        })}
+                        <div className="flex flex-col gap-2 mt-4">
+                           <div className="flex gap-2">
+                              <div className="relative w-1/2">
+                                <span className="absolute left-3 top-2.5 text-stone-400 text-xs font-bold">{tripCurrency}</span>
+                                <input type="number" value={expAmount} onChange={e => setExpAmount(e.target.value)} placeholder="0" className="w-full bg-white border border-stone-200 rounded-xl pl-10 pr-2 py-2 text-sm font-bold focus:ring-2 ring-[#7FA06F] outline-none" />
+                                {estimatedTWD !== null && (<div className="absolute top-full left-0 mt-1 text-[10px] text-stone-400 font-bold bg-stone-100 px-2 py-0.5 rounded-md pointer-events-none z-10">≈ TWD ${estimatedTWD.toLocaleString()}</div>)}
+                              </div>
+                              <div className="relative w-1/2">
+                                <select value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full h-full bg-white border border-stone-200 rounded-xl px-3 py-2 text-sm font-bold text-stone-700 outline-none appearance-none">
+                                    {EXPENSE_CATEGORIES.map(c => (<option key={c.id} value={c.id}>{c.label}</option>))}
+                                </select>
+                                <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400"><ChevronDown size={14} /></div>
+                              </div>
+                           </div>
+                           <div className="flex gap-2">
+                              <input type="text" value={expNote} onChange={e => setExpNote(e.target.value)} placeholder="項目名稱 (例如: 門票)" className="flex-1 bg-white border border-stone-200 rounded-xl px-3 py-2 text-sm focus:ring-2 ring-[#7FA06F] outline-none" />
+                              <button onClick={handleAddExpense} className="bg-[#7FA06F] text-white w-10 h-10 rounded-xl flex items-center justify-center shadow-md flex-shrink-0 active:scale-95"><Plus size={20}/></button>
+                           </div>
+                        </div>
+                     </div>
+                   )}
+                   <div className="mt-4 flex gap-3">
+                       <button onClick={() => { onSave(item.id, { title: editTitle, time: editTime, location: editLocation, description: editDesc, tag: editTag, type: editType }); onClose(); }} className="flex-1 py-3 bg-[#7FA06F] text-white font-bold rounded-2xl shadow-lg active:scale-95 transition-transform">儲存</button>
+                       {onDelete && item.id !== 'new' && <button onClick={() => { onDelete(); onClose(); }} className="px-4 py-3 bg-red-50 text-red-500 font-bold rounded-2xl border border-red-100 active:scale-95 transition-transform"><Trash2 size={20}/></button>}
+                   </div>
+                </div>
+             </div>
+          </div>
+       );
+    };
+
+    // --- Main Views (Updated ShoppingView & PlanningView) ---
+
+    const ShoppingView = ({ trip, userId }) => {
+       const [localTrip, setLocalTrip] = useState(trip || {});
+       const [items, setItems] = useState([]);
+       const [isFormOpen, setIsFormOpen] = useState(false);
+       const [editingItem, setEditingItem] = useState(null);
+       const [isEditingBudget, setIsEditingBudget] = useState(false);
+       const [tempBudget, setTempBudget] = useState('');
+
+       const currency = localTrip?.currency || 'TWD';
+       const rate = EXCHANGE_RATES[currency] || 1;
+       const currencySymbol = currency === 'TWD' ? '$' : (currency === 'JPY' ? '¥' : currency);
+
+       // Safe number conversion
+       const safeNum = (n) => {
+           const v = parseFloat(n);
+           return isNaN(v) ? 0 : v;
+       };
+
+       // Conditional Render AFTER hooks checks, but inside the main body
+       // Use a loading state or default render to avoid hooks violation if we returned early incorrectly
+       // But in this component structure, hooks must run unconditionally.
+       
+       useEffect(() => {
+          if (!trip?.id || !userId) return;
+          const unsub = onSnapshot(doc(db, 'artifacts', appId, 'users', userId, 'trips', trip.id), (docSnapshot) => {
+              if (docSnapshot.exists()) {
+                  setLocalTrip({ id: docSnapshot.id, ...docSnapshot.data() });
+              }
+          });
+          return () => unsub();
+       }, [trip?.id, userId]);
+
+       useEffect(() => {
+          if (!trip?.id || !userId) return;
+          const q = query(collection(db, 'artifacts', appId, 'users', userId, 'shopping_items'), where('tripId', '==', trip.id));
+          return onSnapshot(q, s => setItems(s.docs.map(d => ({id:d.id, ...d.data()}))), console.error);
+       }, [trip?.id, userId]);
+       
+       const handleSave = async (data) => { 
+           if(!userId) return; 
+           if(editingItem) await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'shopping_items', editingItem.id), data); 
+           else await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'shopping_items'), data); 
+           setEditingItem(null); 
+       };
+       const handleToggle = async (item) => { 
+           if(userId) await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'shopping_items', item.id), { isBought: !item.isBought }); 
+       };
+       
+       const saveBudget = async () => {
+          if(!userId) return;
+          const val = parseInt(tempBudget.replace(/[^0-9]/g, ''));
+          if (!isNaN(val)) {
+             await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'trips', trip.id), {
+               shoppingBudget: val,
+               updatedAt: serverTimestamp()
+             });
+          }
+          setIsEditingBudget(false);
+       };
+
+       const handleDelete = async (id) => {
+          if(!userId) return;
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'shopping_items', id));
+       };
+
+       const totalItems = items ? items.length : 0;
+       const boughtItems = items ? items.filter(i => i.isBought).length : 0;
+       const progress = totalItems === 0 ? 0 : Math.round((boughtItems / totalItems) * 100);
+       const shoppingBudget = safeNum(localTrip?.shoppingBudget);
+       
+       const estimatedForeign = items.reduce((sum, item) => sum + (item.isBought ? 0 : safeNum(item.price) * safeNum(item.quantity)), 0);
+       const spentForeign = items.reduce((sum, item) => sum + (item.isBought ? safeNum(item.price) * safeNum(item.quantity) : 0), 0);
+       
+       const remainingBudget = shoppingBudget - spentForeign - estimatedForeign;
+       const estimatedTWD = Math.round(estimatedForeign * rate);
+
+       if (!trip || !userId) return <div className="p-10 text-center text-stone-400">Loading...</div>;
+
+       return (
+          <div className="space-y-6 pb-40 animate-fade-in relative min-h-[50vh]">
+             {/* Progress Header with Budget */}
+             <div className="bg-white rounded-3xl p-5 border border-stone-200 shadow-sm">
+                <div className="flex justify-between items-start mb-4">
+                  <div>
+                     <p className="text-stone-400 text-xs font-bold uppercase mb-1 flex items-center gap-1"><ShoppingBag size={12} /> 購物預算</p>
+                     {isEditingBudget ? (
+                        <div className="flex items-center gap-2">
+                            <span className="text-xl font-bold">{currencySymbol}</span>
+                            <input type="number" autoFocus className="bg-transparent border-b border-stone-500 text-[#D4A373] font-bold w-32 focus:outline-none text-xl" value={tempBudget} onChange={(e) => setTempBudget(e.target.value)} onBlur={saveBudget} onKeyDown={(e) => e.key === 'Enter' && saveBudget()} placeholder="0" />
+                        </div>
+                     ) : (
+                        <div className="flex items-center gap-2 cursor-pointer group" onClick={() => { setTempBudget(String(shoppingBudget)); setIsEditingBudget(true); }}>
+                            <span className="text-2xl font-bold text-stone-800">{currencySymbol}{shoppingBudget.toLocaleString()}</span>
+                            <Edit3 size={14} className="text-stone-400 group-hover:text-[#D4A373] transition-colors" />
+                        </div>
+                     )}
+                     <div className={`text-xs font-bold mt-1 ${remainingBudget < 0 ? 'text-red-500' : 'text-[#D4A373]'}`}>
+                        剩餘: {currencySymbol}{remainingBudget.toLocaleString()}
+                     </div>
+                  </div>
+                  <div className="text-right">
+                     <span className="text-3xl font-black text-[#D4A373]">{progress}%</span>
+                     <p className="text-[10px] text-stone-400 font-bold mt-1">{boughtItems}/{totalItems} 已買</p>
+                  </div>
+                </div>
+                <div className="w-full bg-stone-100 h-2 rounded-full overflow-hidden mb-3">
+                    <div className="bg-[#D4A373] h-full rounded-full transition-all duration-500 ease-out" style={{ width: `${progress}%` }}></div>
+                </div>
+                <div className="flex justify-between text-[10px] text-stone-400 font-bold bg-stone-50 p-2 rounded-lg">
+                    <span>待買預估: {currencySymbol}{estimatedForeign.toLocaleString()}</span>
+                    {currency !== 'TWD' && <span>≈ TWD {estimatedTWD.toLocaleString()}</span>}
+                </div>
+             </div>
+
+             {/* List */}
+             <div className="space-y-3">
+                {totalItems === 0 && (
+                   <div className="text-center py-10 border-2 border-dashed border-stone-200 rounded-3xl bg-stone-50/50">
+                     <ShoppingBag size={32} className="mx-auto text-stone-300 mb-2"/>
+                     <p className="text-stone-400 text-sm">清單是空的</p>
+                     <button onClick={() => setIsFormOpen(true)} className="mt-4 text-[#D4A373] font-bold text-sm hover:underline">新增第一個商品</button>
+                   </div>
+                )}
+
+                {items.map(item => (
+                <div key={item.id} className={`bg-white rounded-2xl p-4 border border-stone-200 shadow-sm flex items-center gap-4 ${item.isBought ? 'opacity-50' : ''}`}>
+                    <button onClick={() => handleToggle(item)} className={`w-8 h-8 rounded-full border-2 flex-shrink-0 flex items-center justify-center ${item.isBought ? 'bg-[#D4A373] border-[#D4A373] text-white' : 'border-stone-300'}`}><Check size={16}/></button>
+                    <div className="flex-1 min-w-0" onClick={() => { setEditingItem(item); setIsFormOpen(true); }}>
+                        <h4 className="font-bold text-stone-800 truncate">{item.name}</h4>
+                        <div className="text-xs text-stone-400 mt-1">{safeNum(item.price) > 0 ? `${currencySymbol}${item.price} x ${item.quantity}` : `x ${item.quantity}`}</div>
+                    </div>
+                    {item.url && <a href={item.url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="text-blue-500 p-2 flex-shrink-0"><ExternalLink size={16}/></a>}
+                    <div className="flex gap-2 flex-shrink-0">
+                        <button onClick={() => { setEditingItem(item); setIsFormOpen(true); }} className="p-2 text-stone-400 hover:text-[#D4A373]"><Edit3 size={16}/></button>
+                        <button onClick={() => handleDelete(item.id)} className="p-2 text-stone-400 hover:text-red-400"><Trash2 size={16}/></button>
+                    </div>
+                </div>))}
+             </div>
+
+             {/* FAB */}
+             <button onClick={() => setIsFormOpen(true)} className="fixed bottom-24 right-6 w-14 h-14 bg-[#D4A373] text-white rounded-full shadow-lg flex items-center justify-center z-50 hover:bg-[#C29263] transition-colors"><Plus size={32}/></button>
+             
+             <ShoppingFormModal tripId={trip.id} currency={trip.currency} isOpen={isFormOpen} initialData={editingItem} onClose={() => { setIsFormOpen(false); setEditingItem(null); }} onSave={handleSave} />
+          </div>
+       );
+    };
+
+    const PlanningView = ({ tripId, userId }) => {
+       const [items, setItems] = useState([]);
+       const [isFormOpen, setIsFormOpen] = useState(false);
+
+       useEffect(() => {
+          if(!userId || !tripId) return;
+          const q = query(collection(db, 'artifacts', appId, 'users', userId, 'planning_items'), where('tripId', '==', tripId));
+          return onSnapshot(q, s => setItems(s.docs.map(d => ({id:d.id, ...d.data()}))), console.error);
+       }, [tripId, userId]);
+
+       const handleSave = async (data) => { if(userId) await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'planning_items'), data); };
+       const handleToggle = async (item) => { if(userId) await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'planning_items', item.id), { isChecked: !item.isChecked }); };
+       const handleDelete = async (id) => {
+          if(!userId) return;
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'planning_items', id));
+       };
+       
+       const handleImportDefaults = async () => {
+        if(!userId) return;
+        const batch = writeBatch(db);
+        DEFAULT_PACKING_LIST.forEach(item => {
+            const docRef = doc(collection(db, 'artifacts', appId, 'users', userId, 'planning_items'));
+            batch.set(docRef, {
+                tripId,
+                name: item.name,
+                category: item.category,
+                isChecked: false,
+                createdAt: serverTimestamp()
+            });
+        });
+        await batch.commit();
+      };
+       
+       const totalItems = items.length;
+       const checkedItems = items.filter(i => i.isChecked).length;
+       const progress = totalItems === 0 ? 0 : Math.round((checkedItems / totalItems) * 100);
+
+       // Group items including uncategorized ones
+       const knownCategoryIds = PACKING_CATEGORIES.map(c => c.id);
+       const otherItems = items.filter(i => !knownCategoryIds.includes(i.category));
+
+       return (
+          <div className="space-y-6 pb-40 animate-fade-in relative min-h-[50vh]">
+             <div className="bg-white rounded-3xl p-5 border border-stone-200 shadow-sm">
+               <div className="flex justify-between items-end mb-2">
+                 <div><h3 className="font-black text-2xl text-stone-800">Packing List</h3><p className="text-stone-400 text-xs font-bold uppercase">出國準備清單</p></div>
+                 <div className="text-right"><span className="text-3xl font-black text-[#5D737E]">{progress}%</span></div>
+               </div>
+               <div className="w-full bg-stone-100 h-3 rounded-full overflow-hidden"><div className="bg-[#5D737E] h-full rounded-full transition-all duration-500 ease-out" style={{ width: `${progress}%` }}></div></div>
+               <div className="flex justify-between mt-2 text-xs font-bold text-stone-400"><span>{checkedItems} 完成</span><span>{totalItems - checkedItems} 剩餘</span></div>
+            </div>
+
+             {items.length === 0 ? (
+                <div className="text-center py-10 border-2 border-dashed border-stone-200 rounded-3xl bg-stone-50/50">
+                   <CheckSquare size={32} className="mx-auto text-stone-300 mb-2"/>
+                   <p className="text-stone-400 text-sm mb-4">行李箱空空如也</p>
+                   <button onClick={handleImportDefaults} className="px-6 py-3 bg-[#5D737E] text-white font-bold rounded-xl shadow-lg active:scale-95 transition-transform hover:bg-[#4A5D66]">一鍵匯入推薦清單</button>
+                </div>
+            ) : (
+                 <>
+                 {PACKING_CATEGORIES.map(cat => {
+                    const catItems = items.filter(i => i.category === cat.id);
+                    if(catItems.length === 0) return null;
+                    return <div key={cat.id}><h4 className="text-sm font-bold text-stone-500 mb-2 ml-1 flex items-center gap-2"><span className="w-2 h-2 rounded-full" style={{ backgroundColor: cat.color }}></span>{cat.label}</h4><div className="bg-white rounded-2xl border border-stone-200">{catItems.map(item => (
+                        <div key={item.id} className={`flex items-center justify-between p-3 border-b border-stone-100 last:border-0 ${item.isChecked ? 'bg-stone-50' : ''}`}>
+                           <div className="flex items-center gap-3 flex-1 cursor-pointer" onClick={() => handleToggle(item)}>
+                               <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center ${item.isChecked ? 'bg-[#5D737E] border-[#5D737E] text-white' : 'border-stone-300'}`}>{item.isChecked && <Check size={12}/>}</div>
+                               <span className={item.isChecked ? 'text-stone-400 line-through' : 'text-stone-700'}>{item.name}</span>
+                           </div>
+                           <button onClick={() => handleDelete(item.id)} className="p-2 text-stone-300 hover:text-red-400 transition-colors"><X size={16}/></button>
+                        </div>
+                    ))}</div></div>;
+                 })}
+                 
+                 {otherItems.length > 0 && (
+                    <div key="other"><h4 className="text-sm font-bold text-stone-500 mb-2 ml-1 flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-stone-400"></span>其他</h4><div className="bg-white rounded-2xl border border-stone-200">{otherItems.map(item => (
+                        <div key={item.id} className={`flex items-center justify-between p-3 border-b border-stone-100 last:border-0 ${item.isChecked ? 'bg-stone-50' : ''}`}>
+                           <div className="flex items-center gap-3 flex-1 cursor-pointer" onClick={() => handleToggle(item)}>
+                               <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center ${item.isChecked ? 'bg-[#5D737E] border-[#5D737E] text-white' : 'border-stone-300'}`}>{item.isChecked && <Check size={12}/>}</div>
+                               <span className={item.isChecked ? 'text-stone-400 line-through' : 'text-stone-700'}>{item.name}</span>
+                           </div>
+                           <button onClick={() => handleDelete(item.id)} className="p-2 text-stone-300 hover:text-red-400 transition-colors"><X size={16}/></button>
+                        </div>
+                    ))}</div></div>
+                 )}
+                 </>
+             )}
+             <button onClick={() => setIsFormOpen(true)} className="fixed bottom-24 right-6 w-14 h-14 bg-[#5D737E] text-white rounded-full shadow-lg flex items-center justify-center z-50 hover:bg-[#4A5D66] transition-colors"><Plus size={32}/></button>
+             <PlanningFormModal tripId={tripId} isOpen={isFormOpen} onClose={() => setIsFormOpen(false)} onSave={handleSave} />
+          </div>
+       );
+    };
+
+    const BookingsView = ({ tripId, userId }) => {
+      const [selectedDate, setSelectedDate] = useState('Day 1');
+      const [bookings, setBookings] = useState([]);
+      const [isFormOpen, setIsFormOpen] = useState(false);
+      const [editingBooking, setEditingBooking] = useState(null);
+      const [deleteBookingId, setDeleteBookingId] = useState(null);
+
+      useEffect(() => {
+        if (!tripId || !userId) return;
+        const q = query(collection(db, 'artifacts', appId, 'users', userId, 'bookings'), where('tripId', '==', tripId));
+        return onSnapshot(q, (s) => setBookings(s.docs.map(d => ({ id: d.id, ...d.data() }))), (err) => console.error(err));
+      }, [tripId, userId]);
+
+      const handleSave = async (data) => {
+        if (!userId) return;
+        if (editingBooking) await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'bookings', editingBooking.id), data);
+        else await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'bookings'), data);
+        setEditingBooking(null);
+      };
+
+      const handleDeleteConfirm = async () => {
+        if (deleteBookingId && userId) {
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'bookings', deleteBookingId));
+          setDeleteBookingId(null);
+        }
+      };
+
+      const filtered = bookings.filter(b => b.date === selectedDate);
+      return (
+        <div className="space-y-6 pb-40 animate-fade-in relative min-h-[50vh]">
+          <div className="flex gap-3 overflow-x-auto pb-2 no-scrollbar px-1">{['Day 1', 'Day 2', 'Day 3', 'Day 4'].map(day => (<button key={day} onClick={() => setSelectedDate(day)} className={`px-6 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all ${selectedDate === day ? 'bg-stone-800 text-white shadow-lg' : 'bg-white text-stone-500 border border-stone-200'}`}>{day}</button>))}</div>
+          <div className="relative pl-1">
+             {filtered.length === 0 && <div className="text-center py-10 border-2 border-dashed border-stone-200 rounded-3xl bg-stone-50/50"><p className="text-stone-400 text-sm">尚無預訂資訊</p><button onClick={() => setIsFormOpen(true)} className="mt-4 text-[#7FA06F] font-bold text-sm hover:underline">新增預訂</button></div>}
+             {filtered.map(item => (
+                <div key={item.id} className="animate-fade-in">
+                   {/* 根據類型選擇卡片樣式 */}
+                   {item.type === 'flight' ? (
+                      <FlightCard booking={item} onDelete={() => setDeleteBookingId(item.id)} onEdit={() => { setEditingBooking(item); setIsFormOpen(true); }} />
+                   ) : (
+                      <GeneralBookingCard booking={item} onDelete={() => setDeleteBookingId(item.id)} onEdit={() => { setEditingBooking(item); setIsFormOpen(true); }} />
+                   )}
+                </div>
+             ))}
+          </div>
+          <button onClick={() => setIsFormOpen(true)} className="fixed bottom-24 right-6 w-14 h-14 bg-[#7FA06F] text-white rounded-full shadow-lg flex items-center justify-center z-50 active:scale-90 transition-transform hover:bg-[#6A8F5E]"><Plus size={32} /></button>
+          <BookingFormModal tripId={tripId} isOpen={isFormOpen} initialData={editingBooking} onClose={() => { setIsFormOpen(false); setEditingBooking(null); }} onSave={handleSave} />
+          <ConfirmModal isOpen={!!deleteBookingId} title="刪除預訂" message="確定要刪除嗎？" onConfirm={handleDeleteConfirm} onCancel={() => setDeleteBookingId(null)} />
+        </div>
+      );
+    };
+
+    const ScheduleView = ({ trip, userId }) => {
+      const [selectedDate, setSelectedDate] = useState('Day 1');
+      const [items, setItems] = useState([]);
+      const [selectedItem, setSelectedItem] = useState(null);
+      const [isReordering, setIsReordering] = useState(false);
+      const [isImportOpen, setIsImportOpen] = useState(false);
+      const dragItemRef = useRef(null);
+      const dragOverItemRef = useRef(null);
+      const [deleteItemId, setDeleteItemId] = useState(null);
+
+      useEffect(() => {
+        if (!trip.id || !userId) return;
+        const q = query(collection(db, 'artifacts', appId, 'users', userId, 'schedules'), where('tripId', '==', trip.id));
+        return onSnapshot(q, (s) => {
+          const docs = s.docs.map(d => ({ id: d.id, ...d.data() }));
+          // Multi-level sort: time then order (creation time or custom order)
+          docs.sort((a, b) => {
+             if (a.time !== b.time) return a.time > b.time ? 1 : -1;
+             return (a.order || 0) - (b.order || 0);
+          });
+          setItems(docs);
+        }, err => console.error(err));
+      }, [trip.id, userId]);
+
+      const filtered = items.filter(i => (i.day || 'Day 1') === selectedDate);
+      
+      const handleSaveItem = async (id, data) => {
+        if(!userId) return;
+        if (id === 'new') await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'schedules'), { ...data, tripId: trip.id, day: selectedDate, order: Date.now(), createdAt: serverTimestamp() });
+        else await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'schedules', id), data);
+      };
+      
+      const handleDeleteConfirm = async () => { 
+        if(userId && deleteItemId) {
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'schedules', deleteItemId)); 
+          setDeleteItemId(null);
+        }
+      };
+      
+      const handleCreateNew = () => setSelectedItem({ id: 'new', tripId: trip.id, time: '09:00', title: '', type: 'spot', location: '', description: '', tag: '', day: selectedDate });
+      
+      const handleSwap = async (idx1, idx2) => {
+        if(!userId) return;
+        if (idx1 < 0 || idx1 >= filtered.length || idx2 < 0 || idx2 >= filtered.length) return;
+        const item1 = filtered[idx1];
+        const item2 = filtered[idx2];
+        
+        // Swap Time first
+        let updates1 = { time: item2.time };
+        let updates2 = { time: item1.time };
+
+        // If times are identical, swap 'order' field to ensure position change
+        const order1 = item1.order || 0;
+        const order2 = item2.order || 0;
+        
+        if (item1.time === item2.time) {
+           // Swap orders. If order is missing (legacy data), assign new timestamp
+           updates1.order = order2 === 0 ? Date.now() : order2;
+           updates2.order = order1 === 0 ? Date.now() + 1 : order1;
+        } else {
+           // Also swap order to keep consistency if times change later
+           updates1.order = order2;
+           updates2.order = order1;
+        }
+
+        await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'schedules', item1.id), updates1);
+        await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'schedules', item2.id), updates2);
+      };
+
+      const onDragStart = (e, index) => {
+        dragItemRef.current = index;
+        e.dataTransfer.effectAllowed = "move";
+        e.target.classList.add("dragging");
+      };
+
+      const onDragEnter = (e, index) => {
+        dragOverItemRef.current = index;
+      };
+
+      const onDragEnd = async (e) => {
+        e.target.classList.remove("dragging");
+        const start = dragItemRef.current;
+        const end = dragOverItemRef.current;
+        if(start !== null && end !== null && start !== end) {
+           await handleSwap(start, end);
+        }
+        dragItemRef.current = null;
+        dragOverItemRef.current = null;
+      };
+
+      const handleSmartImport = async (text) => {
+         if(!userId) return;
+         const lines = text.split(/\n/);
+         const batch = writeBatch(db);
+         const timeRegex = /((?:上午|下午|晚上|AM|PM)?\s*\d{1,2}[:：.]\d{2}(?:\s*(?:AM|PM))?)|(\d{4}(?=\s|$))/i;
+         lines.forEach((line, idx) => {
+            if(!line.trim()) return;
+            let cleanLine = line.replace(/[:：]/g, ':').replace(/[。，,]/g, ' ');
+            let time = '09:00';
+            const timeMatch = cleanLine.match(timeRegex);
+            if(timeMatch) {
+               let rawTime = timeMatch[0];
+               if(rawTime.match(/^\d{4}$/)) time = rawTime.slice(0,2) + ":" + rawTime.slice(2);
+               else {
+                  let parts = rawTime.replace(/[^0-9:]/g, '').split(':');
+                  let h = parseInt(parts[0]);
+                  let m = parts[1] || '00';
+                  if(/下午|晚上|PM/i.test(rawTime) && h < 12) h += 12;
+                  time = `${h.toString().padStart(2, '0')}:${m}`;
+               }
+               cleanLine = cleanLine.replace(timeMatch[0], '').trim();
+            }
+            cleanLine = cleanLine.replace(/^[-*•0-9.]+/, '').trim();
+            if(!cleanLine) return;
+            let type = 'spot', tag = '景點';
+            if(/(餐|飯|麵|食|cafe)/i.test(cleanLine)) { type = 'food'; tag = '美食'; }
+            const docRef = doc(collection(db, 'artifacts', appId, 'users', userId, 'schedules'));
+            batch.set(docRef, { tripId: trip.id, time, title: cleanLine.split(/\s+/)[0], type, tag, location: cleanLine, day: selectedDate, description: line, order: Date.now() + idx, createdAt: serverTimestamp() });
+         });
+         await batch.commit();
+      };
+
+      return (
+        <div className="space-y-6 pb-40 animate-fade-in relative">
+          <div className="flex items-center gap-2 pr-4">
+             <div className="flex gap-3 overflow-x-auto pb-2 no-scrollbar px-1 flex-1">{['Day 1', 'Day 2', 'Day 3', 'Day 4'].map(day => (<button key={day} onClick={() => setSelectedDate(day)} className={`px-6 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all ${selectedDate === day ? 'bg-stone-800 text-white shadow-lg' : 'bg-white text-stone-500 border border-stone-200'}`}>{day}</button>))}</div>
+             <button onClick={() => setIsReordering(!isReordering)} className={`p-3 rounded-full transition-all shadow-md flex-shrink-0 mb-2 ${isReordering ? 'bg-[#7FA06F] text-white ring-2 ring-offset-2 ring-[#7FA06F]' : 'bg-white text-stone-400 border border-stone-200'}`}><ArrowUpDown size={20}/></button>
+          </div>
+          
+          {isReordering && <div className="px-4 py-2 bg-[#EAF2E3] text-[#7FA06F] text-xs font-bold rounded-xl mx-4 mb-4 text-center animate-pulse flex items-center justify-center gap-2"><ArrowUpDown size={14}/> 排序模式：點擊箭頭或拖曳移動</div>}
+
+          <div className="relative pl-4">
+             <div className="absolute left-[19px] top-4 bottom-0 w-0.5 bg-stone-300 border-l-2 border-dashed border-stone-300"></div>
+             {filtered.length === 0 && <div onClick={handleCreateNew} className="ml-8 text-stone-400 text-sm border-2 border-dashed border-stone-300 rounded-xl p-6 text-center hover:bg-white/50 transition-colors cursor-pointer">目前沒有行程<br/>點擊右下角 + 新增</div>}
+             {filtered.map((item, index) => (
+                <div 
+                   key={item.id} 
+                   className="relative mb-6 ml-8 group transition-all duration-200"
+                   draggable={!isReordering}
+                   onDragStart={(e) => onDragStart(e, index)}
+                   onDragEnter={(e) => onDragEnter(e, index)}
+                   onDragEnd={onDragEnd}
+                   onDragOver={(e) => e.preventDefault()}
+                >
+                   <div className={`absolute -left-[41px] top-0 w-6 h-6 rounded-full border-4 border-[#F7F4EB] z-10 ${item.type === 'food' ? 'bg-[#E29578]' : 'bg-stone-600'} transition-transform ${isReordering ? 'scale-110' : ''}`}></div>
+                   <Card 
+                      onClick={() => { if(!isReordering) setSelectedItem(item); }} 
+                      className={`flex gap-4 items-center !p-3 transition-all duration-200 ${!isReordering ? 'cursor-pointer cursor-grab hover:border-[#7FA06F] hover:shadow-md' : 'border-[#7FA06F] bg-stone-50'}`}
+                   >
+                      <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                             <h4 className="font-bold text-stone-800 truncate text-lg">{item.title}</h4>
+                             {item.tag && !isReordering && <span className="text-[10px] px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 font-medium">{item.tag}</span>}
+                          </div>
+                          <div className="flex items-center text-xs text-stone-500 mt-1 gap-1 truncate"><MapPin size={12}/> {item.location}</div>
+                      </div>
+                      
+                      {isReordering ? (
+                         <div className="flex flex-col gap-2 pl-2 border-l border-stone-200">
+                             <button onClick={(e) => { e.stopPropagation(); handleSwap(index, index - 1); }} disabled={index === 0} className={`p-2 rounded-lg transition-colors ${index === 0 ? 'text-stone-200' : 'bg-white text-[#7FA06F] shadow-sm active:scale-90 border border-stone-100'}`}><ChevronUp size={20}/></button>
+                             <button onClick={(e) => { e.stopPropagation(); handleSwap(index, index + 1); }} disabled={index === filtered.length - 1} className={`p-2 rounded-lg transition-colors ${index === filtered.length - 1 ? 'text-stone-200' : 'bg-white text-[#7FA06F] shadow-sm active:scale-90 border border-stone-100'}`}><ChevronDown size={20}/></button>
+                         </div>
+                      ) : (
+                         <div className="flex gap-2 pl-2 border-l border-stone-100 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <button onClick={(e) => { e.stopPropagation(); setSelectedItem(item); }} className="p-2 text-stone-400 hover:text-[#7FA06F] transition-colors"><Edit3 size={18}/></button>
+                            <button onClick={(e) => { e.stopPropagation(); setDeleteItemId(item.id); }} className="p-2 text-stone-400 hover:text-red-500 transition-colors"><Trash2 size={18}/></button>
+                         </div>
+                      )}
+                   </Card>
+                </div>
+             ))}
+          </div>
+          {!isReordering && <div className="fixed bottom-24 right-6 flex flex-col gap-3 z-50"><button onClick={() => setIsImportOpen(true)} className="w-12 h-12 bg-white text-stone-600 rounded-full shadow-lg flex items-center justify-center"><Download size={20}/></button><button onClick={handleCreateNew} className="w-14 h-14 bg-[#7FA06F] text-white rounded-full shadow-lg flex items-center justify-center"><Plus size={32}/></button></div>}
+          {selectedItem && <ItemDetailModal item={selectedItem} tripCurrency={trip.currency || 'TWD'} tripStartDate={trip.startDate} userId={userId} onClose={() => setSelectedItem(null)} onSave={handleSaveItem} onDelete={() => setDeleteItemId(selectedItem.id)} />}
+          <ImportModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} onImport={handleSmartImport} />
+          <ConfirmModal isOpen={!!deleteItemId} title="刪除行程" message="確定要刪除此行程嗎？" onConfirm={handleDeleteConfirm} onCancel={() => setDeleteItemId(null)} />
+        </div>
+      );
+    };
+
+    const ExpenseView = ({ trip, userId }) => {
+      // **CRITICAL FIX**: Hooks at top level.
+      const [localTrip, setLocalTrip] = useState(trip || {}); 
+      const [amount, setAmount] = useState('');
+      const [note, setNote] = useState('');
+      const [category, setCategory] = useState('food');
+      const [expenses, setExpenses] = useState([]);
+      const [selectedDayIndex, setSelectedDayIndex] = useState(0);
+      
+      const [isEditingBudget, setIsEditingBudget] = useState(false);
+      const [tempBudget, setTempBudget] = useState('');
+
+      const [isEditingDailyBudget, setIsEditingDailyBudget] = useState(false);
+      const [tempDailyBudget, setTempDailyBudget] = useState('');
+
+      const safeTrip = trip || { startDate: new Date().toISOString(), endDate: new Date().toISOString() };
+      const tripDates = useMemo(() => getTripDates(safeTrip.startDate, safeTrip.endDate), [safeTrip.startDate, safeTrip.endDate]);
+
+      useEffect(() => {
+        if (!trip?.id || !userId) return;
+        const unsub = onSnapshot(doc(db, 'artifacts', appId, 'users', userId, 'trips', trip.id), (docSnapshot) => {
+            if (docSnapshot.exists()) {
+                setLocalTrip({ id: docSnapshot.id, ...docSnapshot.data() });
+            }
+        });
+        return () => unsub();
+      }, [trip?.id, userId]);
+
+      useEffect(() => {
+        if (!trip?.id || !userId) return;
+        const q = query(collection(db, 'artifacts', appId, 'users', userId, 'expenses'), where('tripId', '==', trip.id));
+        const unsubscribe = onSnapshot(q, (snapshot) => {
+          const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+          docs.sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+          setExpenses(docs);
+        }, (error) => console.error("Expenses snapshot error:", error));
+        return () => unsubscribe();
+      }, [trip?.id, userId]);
+
+      const addExpense = async () => {
+        if (!amount || !userId) return;
+        
+        const targetDate = new Date(trip.startDate);
+        targetDate.setDate(targetDate.getDate() + selectedDayIndex);
+        const now = new Date();
+        if (targetDate.toDateString() === now.toDateString()) {
+           targetDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
+        } else {
+           targetDate.setHours(12, 0, 0, 0);
+        }
+
+        await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'expenses'), {
+          amount: Number(amount),
+          note: note || '一般支出',
+          category: category,
+          currency: localTrip.currency || 'TWD',
+          tripId: trip.id,
+          createdAt: Timestamp.fromDate(targetDate)
+        });
+        setAmount('');
+        setNote('');
+      };
+
+      const saveBudget = async () => {
+        if(!userId) return;
+        const newBudget = parseInt(tempBudget.replace(/[^0-9]/g, ''));
+        if (!isNaN(newBudget)) {
+           await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'trips', trip.id), {
+             budget: newBudget,
+             updatedAt: serverTimestamp()
+           });
+        }
+        setIsEditingBudget(false);
+      };
+
+      const saveDailyBudget = async () => {
+        if(!userId) return;
+        const newDaily = parseInt(tempDailyBudget.replace(/[^0-9]/g, ''));
+        if (!isNaN(newDaily)) {
+            const currentDayLabel = tripDates[selectedDayIndex].label;
+            await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'trips', trip.id), {
+                [`dailyBudgets.${currentDayLabel}`]: newDaily,
+                updatedAt: serverTimestamp()
+            });
+        }
+        setIsEditingDailyBudget(false);
+      };
+
+      const deleteExpense = async (id) => {
+          if(!userId) return;
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'expenses', id));
+      };
+
+      const rate = EXCHANGE_RATES[localTrip.currency || 'TWD'] || 1;
+      const estimatedTWD = useMemo(() => {
+        if (!amount || localTrip.currency === 'TWD') return null;
+        return Math.round(Number(amount) * rate);
+      }, [amount, localTrip.currency, rate]);
+
+      const total = useMemo(() => expenses.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0), [expenses]);
+      const budget = localTrip.budget || 0;
+      const remaining = budget - total;
+      const currencySymbol = localTrip.currency === 'TWD' ? '$' : (localTrip.currency === 'JPY' ? '¥' : localTrip.currency);
+
+      const dayStats = useMemo(() => {
+        const stats = {};
+        const start = new Date(trip?.startDate || new Date());
+        start.setHours(0,0,0,0);
+
+        expenses.forEach(exp => {
+           // HARDENING: Check createdAt before calling toDate()
+           let expDate;
+           if (exp.createdAt && typeof exp.createdAt.toDate === 'function') {
+               expDate = exp.createdAt.toDate();
+           } else if (exp.createdAt) {
+               // Fallback for non-timestamp (e.g. legacy string or Date object)
+               expDate = new Date(exp.createdAt);
+           } else {
+               // Fallback for null (pending write)
+               expDate = new Date(); 
+           }
+           
+           if(isNaN(expDate.getTime())) return; // Skip invalid dates
+
+           expDate.setHours(0,0,0,0);
+           
+           const diffTime = expDate.getTime() - start.getTime();
+           const dayIndex = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+           
+           if (!stats[dayIndex]) stats[dayIndex] = { total: 0, items: [] };
+           stats[dayIndex].items.push(exp);
+           stats[dayIndex].total += (Number(exp.amount) || 0); // HARDENING: Force number conversion
+        });
+        return stats;
+      }, [expenses, trip.startDate]);
+
+      const currentDayData = dayStats[selectedDayIndex] || { total: 0, items: [] };
+      const currentDayLabel = tripDates[selectedDayIndex]?.label || 'Day 1';
+      const dailyBudget = localTrip.dailyBudgets?.[currentDayLabel] ?? 0;
+      const hasDailyBudget = (localTrip.dailyBudgets?.[currentDayLabel] !== undefined);
+      const dailyBalance = hasDailyBudget ? (dailyBudget - currentDayData.total) : 0;
+
+      return (
+        <div className="space-y-6 pb-40 animate-fade-in relative">
+          <Card className="bg-stone-800 !text-white !border-none !shadow-lg mb-4">
+             <div className="flex justify-between items-start mb-4">
+                <div>
+                   <p className="text-stone-400 text-xs font-bold uppercase mb-1 flex items-center gap-1"><Wallet size={12} /> 總預算 (Total)</p>
+                   {isEditingBudget ? (
+                      <div className="flex items-center gap-2">
+                          <span className="text-xl font-bold">{currencySymbol}</span>
+                          <input type="number" autoFocus className="bg-transparent border-b border-stone-500 text-[#F2CC8F] font-bold w-32 focus:outline-none text-xl" value={tempBudget} onChange={(e) => setTempBudget(e.target.value)} onBlur={saveBudget} onKeyDown={(e) => e.key === 'Enter' && saveBudget()} placeholder="0" />
+                      </div>
+                   ) : (
+                      <div className="flex items-center gap-2 cursor-pointer group" onClick={() => { setTempBudget(String(budget)); setIsEditingBudget(true); }}>
+                          <span className="text-2xl font-bold">{currencySymbol}{budget.toLocaleString()}</span>
+                          <Edit3 size={14} className="text-stone-500 group-hover:text-white transition-colors" />
+                      </div>
+                   )}
+                </div>
+                <div className="text-right">
+                   <p className="text-stone-400 text-xs font-bold uppercase mb-1">總支出</p>
+                   <span className="text-xl font-bold text-[#E29578]">{currencySymbol}{total.toLocaleString()}</span>
+                </div>
+             </div>
+             
+             <div className="pt-4 border-t border-stone-700">
+                <p className="text-stone-400 text-xs font-bold uppercase mb-1">總剩餘</p>
+                <div className={`text-4xl font-black flex items-baseline gap-1 ${remaining < 0 ? 'text-red-400' : 'text-[#7FA06F]'}`}>
+                   <span className="text-2xl font-medium">{currencySymbol}</span>
+                   {remaining.toLocaleString()}
+                </div>
+             </div>
+          </Card>
+
+          <div className="sticky top-0 bg-[#F7F4EB] z-10 py-2 -mx-5 px-5">
+            <div className="flex gap-3 overflow-x-auto pb-2 no-scrollbar px-1 mb-2">
+              {tripDates.map((day, index) => (
+                <button key={index} onClick={() => setSelectedDayIndex(index)} className={`flex flex-col items-center justify-center min-w-[80px] py-2 rounded-2xl transition-all border-2 ${selectedDayIndex === index ? 'bg-stone-800 text-white border-stone-800 shadow-lg transform -translate-y-1' : 'bg-white text-stone-500 border-stone-200'}`}>
+                  <span className="text-xs font-bold uppercase tracking-wider">{day.label}</span>
+                  <span className="text-[10px] font-medium opacity-80">{day.displayDate}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="bg-white rounded-2xl p-3 flex justify-between items-center shadow-sm border border-stone-200 mb-2">
+                <div className="flex items-center gap-2"><Coins size={16} className="text-stone-400" /><span className="text-xs font-bold text-stone-500 uppercase">本日預算</span></div>
+                {isEditingDailyBudget ? (
+                    <div className="flex items-center gap-1"><span className="text-sm font-bold text-stone-600">{currencySymbol}</span><input type="number" autoFocus className="bg-stone-100 rounded px-2 py-1 text-stone-800 font-bold w-24 focus:outline-none text-sm text-right" value={tempDailyBudget} onChange={(e) => setTempDailyBudget(e.target.value)} onBlur={saveDailyBudget} onKeyDown={(e) => e.key === 'Enter' && saveDailyBudget()} placeholder="0" /></div>
+                ) : (
+                    <div className="flex items-center gap-2 cursor-pointer group hover:bg-stone-50 px-2 py-1 rounded-lg transition-colors" onClick={() => { setTempDailyBudget(String(dailyBudget)); setIsEditingDailyBudget(true); }}>
+                        {hasDailyBudget ? (<span className="text-lg font-bold text-stone-700">{currencySymbol}{dailyBudget.toLocaleString()}</span>) : (<span className="text-xs font-bold text-stone-400 dashed border-b border-stone-300">設定預算</span>)}<Edit3 size={12} className="text-stone-300 group-hover:text-[#7FA06F]" />
+                    </div>
+                )}
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-3xl border border-stone-200 shadow-sm relative z-0">
+            <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar mb-2">
+              {EXPENSE_CATEGORIES.map(cat => (
+                <button key={cat.id} onClick={() => setCategory(cat.id)} className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all border ${category === cat.id ? 'text-white border-transparent shadow-md' : 'bg-stone-50 text-stone-400 border-stone-100 hover:bg-stone-100'}`} style={{ backgroundColor: category === cat.id ? cat.color : undefined }}><cat.icon size={12} /> {cat.label}</button>
+              ))}
+            </div>
+
+            <div className="flex gap-2 mb-2 items-center">
+              <div className="flex-1 relative">
+                 <input type="number" placeholder="金額" value={amount} onChange={e => setAmount(e.target.value)} className="w-full bg-stone-100 rounded-xl px-4 py-3 font-bold text-lg outline-none focus:ring-2 ring-[#7FA06F]" />
+                 {estimatedTWD !== null && (<div className="absolute right-3 top-3.5 text-xs text-stone-400 font-bold pointer-events-none bg-stone-100 pl-2">≈ TWD {estimatedTWD.toLocaleString()}</div>)}
+              </div>
+              <button onClick={addExpense} className="bg-[#7FA06F] text-white p-3 rounded-xl active:scale-95 transition-transform shadow-md"><Plus size={24} /></button>
+            </div>
+            <input type="text" placeholder="消費項目..." value={note} onChange={e => setNote(e.target.value)} className="w-full bg-transparent border-b border-stone-200 px-2 py-2 text-sm outline-none focus:border-[#7FA06F]" />
+          </div>
+
+          <div className="flex items-center justify-between px-2 py-1">
+             <span className="text-sm font-bold text-stone-600 bg-stone-200/50 px-3 py-1 rounded-lg">本日小計</span>
+             <div className="text-right">
+                <span className="block text-lg font-black text-stone-800">{currencySymbol}{currentDayData.total.toLocaleString()}</span>
+                <span className={`text-[10px] font-bold ${!hasDailyBudget ? 'text-stone-400' : (dailyBalance < 0 ? 'text-red-400' : 'text-[#7FA06F]')}`}>
+                   {hasDailyBudget ? `結餘: ${currencySymbol}${dailyBalance.toLocaleString()}` : '未設定本日預算'}
+                </span>
+             </div>
+          </div>
+
+          <div className="space-y-3 min-h-[200px]">
+            {currentDayData.items.length === 0 ? (
+               <div className="text-center py-10 border-2 border-dashed border-stone-200 rounded-2xl bg-stone-50/50"><p className="text-stone-400 text-sm">本日尚無支出</p></div>
+            ) : (
+               currentDayData.items.map(exp => {
+                 const catConfig = EXPENSE_CATEGORIES.find(c => c.id === exp.category) || EXPENSE_CATEGORIES[6];
+                 const CatIcon = catConfig.icon;
+                 return (
+                  <div key={exp.id} className="flex justify-between items-center p-3 bg-white rounded-2xl border border-stone-100 shadow-sm animate-fade-in group relative">
+                     <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-full flex items-center justify-center text-white shadow-sm" style={{ backgroundColor: catConfig.color }}><CatIcon size={14} /></div>
+                        <span className="font-bold text-stone-700">{exp.note}</span>
+                     </div>
+                     <div className="flex items-center gap-3">
+                        <div className="flex flex-col items-end">
+                            <span className="font-mono font-bold text-stone-800">{currencySymbol}{exp.amount}</span>
+                            {localTrip.currency !== 'TWD' && (<span className="text-[10px] text-stone-400">≈ TWD ${Math.round(Number(exp.amount) * rate).toLocaleString()}</span>)}
+                        </div>
+                        <button onClick={() => deleteExpense(exp.id)} className="text-stone-300 hover:text-red-400 p-1 opacity-0 group-hover:opacity-100 transition-opacity"><Trash2 size={14}/></button>
+                     </div>
+                  </div>
+                 );
+               })
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    const TripForm = ({ initialData, userId, onCancel, onCreated }) => {
+      const [title, setTitle] = useState('');
+      const [start, setStart] = useState('');
+      const [end, setEnd] = useState('');
+      const [color, setColor] = useState('#7FA06F');
+      const [selectedCountryCode, setSelectedCountryCode] = useState('JP');
+      const [tripType, setTripType] = useState('free');
+
+      useEffect(() => {
+        if (initialData?.id) {
+            setTitle(initialData.title);
+            setStart(initialData.startDate);
+            setEnd(initialData.endDate);
+            setColor(initialData.themeColor);
+            setSelectedCountryCode(initialData.countryCode || 'JP');
+            setTripType(initialData.tripType || 'free');
+        }
+      }, [initialData]);
+
+      const selectedCountry = COUNTRIES.find(c => c.code === selectedCountryCode) || COUNTRIES[0];
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        if(!title || !start || !userId) return;
+
+        const tripData = {
+          title, 
+          startDate: start, 
+          endDate: end || start, 
+          coverEmoji: selectedCountry.emoji,
+          countryCode: selectedCountry.code,
+          currency: selectedCountry.currency,
+          themeColor: color, 
+          tripType
+        };
+
+        if (initialData?.id) {
+            await updateDoc(doc(db, 'artifacts', appId, 'users', userId, 'trips', initialData.id), {
+                ...tripData,
+                updatedAt: serverTimestamp()
+            });
+        } else {
+            await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'trips'), {
+                ...tripData,
+                createdAt: serverTimestamp()
+            });
+        }
+        onCreated();
+      };
+
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-fade-in">
+          <Card className="w-full max-w-md !p-0 shadow-2xl overflow-hidden relative max-h-[90vh] overflow-y-auto">
+            <div className="h-32 p-6 bg-[#7FA06F] text-white relative overflow-hidden transition-colors duration-500 flex-shrink-0" style={{ backgroundColor: color }}>
+                <Postmark countryCode={selectedCountry.code} date={start || '2025-10-24'} color="white" />
+                <div className="relative z-10 mt-auto pt-8">
+                   <h2 className="text-2xl font-black truncate">{title || '新旅程'}</h2>
+                   <div className="flex items-center gap-2">
+                     <p className="text-sm opacity-80">{selectedCountry.name}</p>
+                     <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded border border-white/20">
+                       {TRIP_TYPES.find(t => t.id === tripType)?.label}
+                     </span>
+                   </div>
+                </div>
+            </div>
+
+            <form onSubmit={handleSubmit} className="p-6 space-y-4 bg-white">
+              <div>
+                <label className="text-xs font-bold text-stone-500 uppercase flex items-center gap-1"><Globe size={12}/> 目的地</label>
+                <div className="mt-1 relative">
+                   <select 
+                      value={selectedCountryCode}
+                      onChange={(e) => {
+                          setSelectedCountryCode(e.target.value);
+                          if(!title && !initialData?.id) setTitle(`${e.target.selectedOptions[0].text.split(' ')[0]}之旅`);
+                      }}
+                      className="w-full bg-stone-100 rounded-xl px-4 py-3 font-bold text-stone-800 outline-none focus:ring-2 ring-[#7FA06F] appearance-none"
+                   >
+                     {COUNTRIES.map(c => (
+                       <option key={c.code} value={c.code}>{c.emoji} {c.name}</option>
+                     ))}
+                   </select>
+                   <div className="absolute right-4 top-3.5 pointer-events-none text-stone-400"><ChevronDown size={16}/></div>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-stone-500 uppercase flex items-center gap-1 mb-2"><Tag size={12}/> 旅程類型</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {TRIP_TYPES.map(type => (
+                    <button
+                      key={type.id}
+                      type="button"
+                      onClick={() => setTripType(type.id)}
+                      className={`py-2 rounded-xl text-sm font-bold border-2 transition-all flex flex-col items-center gap-1
+                        ${tripType === type.id 
+                          ? 'border-[#7FA06F] bg-[#EAF2E3] text-[#7FA06F]' 
+                          : 'border-stone-100 bg-white text-stone-400 hover:bg-stone-50'}`}
+                    >
+                      <type.icon size={16} />
+                      {type.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-stone-500 uppercase">旅程標題</label>
+                <input type="text" placeholder="例如：京都賞楓" value={title} onChange={e => setTitle(e.target.value)} className="w-full mt-1 bg-stone-100 rounded-xl px-4 py-3 font-bold text-stone-800 outline-none focus:ring-2 ring-[#7FA06F]" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                 <div><label className="text-xs font-bold text-stone-500 uppercase">出發日</label><input type="date" value={start} onChange={e => setStart(e.target.value)} className="w-full mt-1 bg-stone-100 rounded-xl px-4 py-3 font-medium outline-none focus:ring-2 ring-[#7FA06F]" /></div>
+                 <div><label className="text-xs font-bold text-stone-500 uppercase">結束日</label><input type="date" value={end} onChange={e => setEnd(e.target.value)} className="w-full mt-1 bg-stone-100 rounded-xl px-4 py-3 font-medium outline-none focus:ring-2 ring-[#7FA06F]" /></div>
+              </div>
+              <div>
+                 <label className="text-xs font-bold text-stone-500 uppercase">主題色 (自訂)</label>
+                 <div className="flex gap-3 mt-2 items-center">
+                   {['#7FA06F', '#E29578', '#5D737E', '#D4A373', '#F2CC8F'].map(c => (
+                     <div key={c} onClick={() => setColor(c)} className={`w-8 h-8 rounded-full cursor-pointer transition-transform ${color === c ? 'scale-125 ring-2 ring-stone-400' : ''}`} style={{ backgroundColor: c }} />
+                   ))}
+                   <div className="relative w-8 h-8 rounded-full overflow-hidden border-2 border-dashed border-stone-300 hover:border-[#7FA06F] transition-colors cursor-pointer group">
+                      <input type="color" value={color} onChange={e => setColor(e.target.value)} className="absolute -top-4 -left-4 w-16 h-16 cursor-pointer opacity-0 z-10" />
+                      <div className="absolute inset-0 flex items-center justify-center text-stone-400 group-hover:text-[#7FA06F]">
+                        <Plus size={16} />
+                      </div>
+                      {!['#7FA06F', '#E29578', '#5D737E', '#D4A373', '#F2CC8F'].includes(color) && (
+                          <div className="absolute inset-0 pointer-events-none" style={{ backgroundColor: color }}></div>
+                      )}
+                   </div>
+                 </div>
+              </div>
+              <div className="flex gap-3 mt-6 pt-4 border-t border-stone-100">
+                 <button type="button" onClick={onCancel} className="flex-1 py-3 font-bold text-stone-500 hover:bg-stone-100 rounded-xl">取消</button>
+                 <button type="submit" className="flex-1 py-3 font-bold text-white bg-[#7FA06F] rounded-xl shadow-lg active:scale-95 transition-transform">{initialData?.id ? '儲存' : '建立'}</button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      );
+    };
+
+    const HomeView = ({ onSelectTrip, onEditTrip, userId }) => {
+       const [trips, setTrips] = useState([]);
+       const [deleteTrip, setDeleteTrip] = useState(null);
+       const [filter, setFilter] = useState('all');
+
+       useEffect(() => {
+          if(!userId) return;
+          const q = query(collection(db, 'artifacts', appId, 'users', userId, 'trips'));
+          return onSnapshot(q, s => setTrips(s.docs.map(d => ({id:d.id, ...d.data()}))), console.error);
+       }, [userId]);
+       
+       const upcoming = trips.filter(t => getTripStatus(t.startDate, t.endDate) !== 'past');
+       const past = trips.filter(t => getTripStatus(t.startDate, t.endDate) === 'past');
+       
+       const visiblePast = filter === 'all' 
+          ? past 
+          : past.filter(t => t.tripType === filter);
+
+       const handleDelete = async () => {
+         if(deleteTrip) {
+            await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'trips', deleteTrip.id));
+            setDeleteTrip(null);
+         }
+       };
+
+       return (
+          <div className="space-y-8 pb-24">
+             <div className="space-y-4">
+                <SectionTitle color="#7FA06F">即將出發</SectionTitle>
+                {upcoming.length === 0 ? <div onClick={() => onEditTrip({})} className="border-2 border-dashed border-stone-300 rounded-3xl p-8 text-center cursor-pointer text-stone-500">規劃新旅程 +</div> : 
+                <div className="flex gap-4 overflow-x-auto pb-4 -mx-5 px-5 no-scrollbar snap-x">{upcoming.map(t => (
+                  <div key={t.id} className="min-w-[280px] relative snap-center" onClick={() => onSelectTrip(t)}>
+                     <div className="absolute top-3 right-3 z-20 flex gap-2">
+                        <button onClick={(e) => { e.stopPropagation(); onEditTrip(t); }} className="p-2 bg-black/20 backdrop-blur-md rounded-full text-white hover:bg-black/40 transition-colors"><Edit3 size={16}/></button>
+                        <button onClick={(e) => { e.stopPropagation(); setDeleteTrip(t); }} className="p-2 bg-black/20 backdrop-blur-md rounded-full text-white hover:bg-red-500/80 transition-colors"><Trash2 size={16}/></button>
+                     </div>
+                     <Card className="!p-0 h-40 overflow-hidden relative cursor-pointer active:scale-95 transition-transform"><div className={`h-full p-6 flex flex-col justify-between text-white relative overflow-hidden`} style={{ backgroundColor: t.themeColor || '#7FA06F' }}><Postmark countryCode={t.countryCode} date={t.startDate} color="#FFF"/><div className="absolute bottom-4 left-4 font-bold text-xl">{t.title}</div></div></Card>
+                  </div>))}</div>}
+             </div>
+             
+             {/* Past section - Memoirs with Postcard Style */}
+             {past.length > 0 && (
+                <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                        <SectionTitle color="#A8A29E">回憶錄 ({past.length})</SectionTitle>
+                    </div>
+                    
+                    <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar">
+                        <button 
+                            onClick={() => setFilter('all')} 
+                            className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-all border ${filter === 'all' ? 'bg-stone-800 text-white border-stone-800 shadow-md' : 'bg-white text-stone-500 border-stone-200'}`}
+                        >
+                            全部
+                        </button>
+                        {TRIP_TYPES.map(type => (
+                            <button 
+                                key={type.id} 
+                                onClick={() => setFilter(type.id)} 
+                                className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-all border flex items-center gap-1 ${filter === type.id ? 'text-white border-transparent shadow-md' : 'bg-white text-stone-500 border-stone-200'}`}
+                                style={{ backgroundColor: filter === type.id ? type.color : undefined }}
+                            >
+                                <type.icon size={12} />
+                                {type.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4">
+                        {visiblePast.length === 0 ? (
+                           <div className="text-center py-8 text-stone-400 text-sm bg-stone-50 rounded-2xl border border-stone-100 border-dashed">
+                               此分類沒有旅程
+                           </div>
+                        ) : (
+                           visiblePast.map(t => (
+                            <div 
+                              key={t.id} 
+                              onClick={() => onSelectTrip(t)} 
+                              className="relative bg-[#FDFBF7] rounded-xl shadow-sm border border-stone-200 p-5 cursor-pointer active:scale-95 transition-transform group overflow-hidden min-h-[120px]"
+                            >
+                                {/* Paper Texture Effect */}
+                                <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cream-paper.png')]"></div>
+
+                                {/* Content */}
+                                <div className="pr-20 relative z-10 flex flex-col h-full justify-center">
+                                    <h4 className="font-bold text-stone-700 truncate text-xl font-serif tracking-wide">{t.title}</h4>
+                                    <div className="flex items-center gap-2 text-xs text-stone-400 font-medium mt-2 font-mono">
+                                       <Calendar size={12} />
+                                       <span>{t.startDate} ➝ {t.endDate}</span>
+                                    </div>
+                                    <div className="mt-3 flex gap-2">
+                                         <span className="text-[10px] bg-stone-100 text-stone-500 px-2 py-1 rounded font-bold uppercase tracking-wider border border-stone-200">
+                                            {TRIP_TYPES.find(x => x.id === t.tripType)?.label || 'TRIP'}
+                                         </span>
+                                    </div>
+                                </div>
+
+                                {/* Stamp (Nationality) - Right Top */}
+                                <div className="absolute right-4 top-4 w-16 h-20 bg-white p-1 shadow-md rotate-3 group-hover:rotate-6 transition-transform duration-300 z-10 border border-stone-100">
+                                     <div className="w-full h-full flex flex-col items-center justify-center relative overflow-hidden border-[2px] border-dashed border-white/50" 
+                                          style={{ backgroundColor: t.themeColor || '#A8A29E' }}>
+                                          <div className="text-xl font-black text-white tracking-tighter leading-none">{t.countryCode}</div>
+                                          <div className="text-[6px] text-white/80 font-bold uppercase mt-1 tracking-widest">POSTAGE</div>
+                                          {/* Glossy overlay */}
+                                          <div className="absolute inset-0 bg-gradient-to-tr from-transparent to-white/20 pointer-events-none"></div>
+                                     </div>
+                                </div>
+
+                                {/* Postmark (Overlapping) */}
+                                <div className="absolute right-14 top-12 w-20 h-20 border-[2px] border-stone-800/20 rounded-full flex items-center justify-center rotate-[-12deg] pointer-events-none z-20 mix-blend-multiply bg-transparent">
+                                     <div className="text-[9px] font-bold text-stone-800/30 text-center leading-tight font-mono">
+                                        {t.endDate.split('-')[0]}<br/>
+                                        {t.endDate.split('-')[1]}.{t.endDate.split('-')[2]}<br/>
+                                        ARRIVED
+                                    </div>
+                                     {/* Wavy cancellation lines */}
+                                     <div className="absolute top-1/2 left-full w-8 h-[1px] bg-stone-800/20"></div>
+                                     <div className="absolute top-[35%] left-[85%] w-6 h-[1px] bg-stone-800/20"></div>
+                                     <div className="absolute top-[65%] left-[90%] w-6 h-[1px] bg-stone-800/20"></div>
+                                </div>
+
+                                {/* Actions */}
+                                <div className="absolute bottom-3 right-3 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-30">
+                                    <button onClick={(e) => { e.stopPropagation(); onEditTrip(t); }} className="p-1.5 bg-white/90 rounded-full text-stone-400 hover:text-[#7FA06F] shadow-sm border border-stone-100"><Edit3 size={14}/></button>
+                                    <button onClick={(e) => { e.stopPropagation(); setDeleteTrip(t); }} className="p-1.5 bg-white/90 rounded-full text-stone-400 hover:text-red-500 shadow-sm border border-stone-100"><Trash2 size={14}/></button>
+                                </div>
+                            </div>
+                           ))
+                        )}
+                    </div>
+                </div>
+             )}
+             <ConfirmModal isOpen={!!deleteTrip} title="刪除旅程" message={`確定要刪除「${deleteTrip?.title}」嗎？`} onConfirm={handleDelete} onCancel={() => setDeleteTrip(null)} />
+          </div>
+       );
+    };
+
+    const TripDetailView = ({ trip, onBack, userId }) => {
+       const [activeTab, setActiveTab] = useState('schedule');
+       return (
+          <div className="min-h-screen pb-24">
+             <div className="sticky top-0 z-30 bg-[#F7F4EB]/95 backdrop-blur-sm px-4 py-4 flex items-center justify-center relative border-b border-stone-200">
+                <button onClick={onBack} className="absolute left-4 top-4 p-2 bg-white rounded-full shadow-sm"><ArrowLeft size={20}/></button>
+                <h2 className="font-bold text-stone-800">{trip.title}</h2>
+             </div>
+             <main className="px-5 pt-6">
+                {activeTab === 'schedule' && <ScheduleView trip={trip} userId={userId} />}
+                {activeTab === 'bookings' && <BookingsView tripId={trip.id} userId={userId} />}
+                {activeTab === 'expense' && <ExpenseView trip={trip} userId={userId} />}
+                {activeTab === 'shopping' && <ShoppingView trip={trip} userId={userId} />}
+                {activeTab === 'planning' && <PlanningView tripId={trip.id} userId={userId} />}
+             </main>
+             <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-stone-200 pb-safe pt-2 px-2 shadow-lg rounded-t-3xl z-40">
+                <div className="flex justify-between items-end max-w-md mx-auto">
+                   <IconButton icon={Calendar} label="行程" active={activeTab === 'schedule'} onClick={() => setActiveTab('schedule')} />
+                   <IconButton icon={Ticket} label="預訂" active={activeTab === 'bookings'} onClick={() => setActiveTab('bookings')} />
+                   <div className="relative -top-6"><button onClick={() => setActiveTab('expense')} className="w-14 h-14 bg-[#E29578] rounded-full flex items-center justify-center shadow-lg text-white font-bold text-lg">$</button></div>
+                   <IconButton icon={ShoppingBag} label="購物" active={activeTab === 'shopping'} onClick={() => setActiveTab('shopping')} />
+                   <IconButton icon={CheckSquare} label="準備" active={activeTab === 'planning'} onClick={() => setActiveTab('planning')} />
+                </div>
+             </nav>
+          </div>
+       );
+    };
+
+    function App() {
+      const [user, setUser] = useState(null);
+      const [view, setView] = useState('home');
+      const [selectedTrip, setSelectedTrip] = useState(null);
+      const [editingTrip, setEditingTrip] = useState(null);
+      const [isFormOpen, setIsFormOpen] = useState(false);
+      const [loading, setLoading] = useState(true);
+
+      // --- Auth Initialization (遵守 Canvas 規則: 先 Custom Token 後 Anonymous) ---
+      useEffect(() => {
+        const initAuth = async () => {
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+             try {
+                await signInWithCustomToken(auth, __initial_auth_token);
+             } catch (e) {
+                console.error("Custom token auth failed", e);
+                await signInAnonymously(auth);
+             }
+          } else {
+             // 優先維持現有登入狀態，如果沒有才匿名登入
+             if (!auth.currentUser) {
+                await signInAnonymously(auth);
+             }
+          }
+        };
+        
+        // 監聽登入狀態變更
+        const unsubscribe = onAuthStateChanged(auth, (u) => {
+           setUser(u);
+           setLoading(false);
+        });
+
+        // 啟動時檢查
+        initAuth();
+        
+        return () => unsubscribe();
+      }, []);
+      
+      const handleGoogleLogin = async () => {
+        const provider = new GoogleAuthProvider();
+        try {
+            await signInWithPopup(auth, provider);
+        } catch (error) {
+            console.error("Login failed", error);
+            alert("登入失敗，請稍後再試。");
+        }
+      };
+
+      const handleLogout = async () => { 
+          await signOut(auth); 
+          setView('home'); 
+          setSelectedTrip(null);
+          // 登出後自動切回匿名登入，確保 App 可用
+          await signInAnonymously(auth); 
+      };
+
+      if (loading) return <div className="min-h-screen bg-[#F7F4EB] flex items-center justify-center text-stone-400">載入中...</div>;
+
+      return (
+        <div className="max-w-md mx-auto min-h-screen bg-[#F7F4EB] shadow-2xl relative overflow-x-hidden pb-safe">
+           {view === 'home' ? (
+             <div className="px-5 pt-12">
+               <div className="flex justify-between items-center mb-6">
+                  <div className="flex items-center gap-3">
+                     {user?.photoURL ? (
+                        <img src={user.photoURL} alt="Avatar" className="w-10 h-10 rounded-full border-2 border-white shadow-sm" />
+                     ) : (
+                        <div className="w-10 h-10 rounded-full bg-stone-800 text-white flex items-center justify-center font-bold">{user?.isAnonymous ? 'G' : (user?.displayName?.[0] || 'U')}</div>
+                     )}
+                     <div>
+                        <div className="flex items-center gap-2">
+                           <p className="text-xs text-stone-400 font-bold uppercase">Welcome back</p>
+                           <span className="bg-[#EAF2E3] text-[#7FA06F] text-[10px] px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-[#7FA06F]/20">
+                              <Cloud size={10} /> 自動同步中
+                           </span>
+                        </div>
+                        <p className="font-bold text-stone-700 truncate max-w-[120px]">
+                            {user?.isAnonymous ? '訪客 (Guest)' : user?.displayName}
+                        </p>
+                     </div>
+                  </div>
+                  
+                  {/* Login / Logout Toggle */}
+                  {user?.isAnonymous ? (
+                      <button onClick={handleGoogleLogin} className="flex items-center gap-2 px-4 py-2 bg-white rounded-full text-sm font-bold text-stone-600 shadow-sm border border-stone-200 active:scale-95 transition-transform hover:bg-stone-50">
+                          <LogIn size={16} /> 
+                          <span className="hidden sm:inline">Google 登入</span>
+                          <span className="sm:hidden">登入</span>
+                      </button>
+                  ) : (
+                      <button onClick={handleLogout} className="p-2 bg-white rounded-full text-stone-400 shadow-sm border border-stone-200 active:scale-95 transition-transform hover:text-red-500">
+                          <LogOut size={20} />
+                      </button>
+                  )}
+               </div>
+               <HomeView userId={user?.uid} onSelectTrip={(t) => { setSelectedTrip(t); setView('trip'); }} onEditTrip={(t) => { setEditingTrip(t); setIsFormOpen(true); }} />
+             </div>
+           ) : (
+             <TripDetailView trip={selectedTrip} userId={user?.uid} onBack={() => { setView('home'); setSelectedTrip(null); }} />
+           )}
+           {isFormOpen && <TripForm initialData={editingTrip} userId={user?.uid} onCancel={() => setIsFormOpen(false)} onCreated={() => setIsFormOpen(false)} />}
+        </div>
+      );
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
